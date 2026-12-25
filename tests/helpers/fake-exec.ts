@@ -161,7 +161,9 @@ export interface CaptureCall {
 
 /** What the fake `npm config get` knows; a key it lacks prints as `undefined`, as npm prints an unset one. */
 const FAKE_NPM_CONFIG = new Map([
+  ['before', 'null'],
   ['cache', '/fake/caller/.npm'],
+  ['min-release-age', 'null'],
   ['registry', 'https://registry.npmjs.org/'],
 ]);
 

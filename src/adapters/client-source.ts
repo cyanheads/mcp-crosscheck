@@ -77,19 +77,17 @@ function failureText(
 }
 
 /**
- * What `npm config get` printed for `keys`, as `npm_config_*` variables: the
- * bare value of a single key, a `key=value` line each for several, and
- * `undefined` for one that is unset.
+ * What `npm config get` printed for several `keys`, as `npm_config_*`
+ * variables: a `key=value` line each, with `null` or `undefined` for one that
+ * is unset.
  */
 function printedSettings(keys: readonly string[], stdout: string): Record<string, string> {
-  const [only = ''] = keys;
-  const lines = keys.length === 1 ? [`${only}=${stdout.trim()}`] : stdout.split(/\r?\n/);
   const settings: Record<string, string> = {};
-  for (const line of lines) {
+  for (const line of stdout.split(/\r?\n/)) {
     const separator = line.indexOf('=');
     const key = line.slice(0, Math.max(separator, 0));
     const value = line.slice(separator + 1).trim();
-    if (keys.includes(key) && value !== '' && value !== 'undefined') {
+    if (keys.includes(key) && !['', 'null', 'undefined'].includes(value)) {
       settings[`npm_config_${key}`] = value;
     }
   }
@@ -98,9 +96,11 @@ function printedSettings(keys: readonly string[], stdout: string): Record<string
 
 /**
  * The npm settings an offline launch needs from the caller's configuration,
- * read before `HOME` is replaced: where the cache is, and which registry the
- * package came from, because npm looks a cached package up by its registry's
- * URL. A scope can have a registry of its own.
+ * read before `HOME` is replaced: where the cache is, and what npm looks a
+ * cached package up by. One part is the registry's URL; a scope can have a
+ * registry of its own. The other is whether a release-age limit is in force
+ * (`before`, `min-release-age`): under one npm asks for a package's full
+ * document instead of the abbreviated one, and caches the two apart.
  *
  * npm fails the whole lookup over a registry URL it would redact, one with
  * credentials or a GUID in it, but hands that URL to any script it runs. The
@@ -115,20 +115,16 @@ async function npmLaunchSettings(
   const npm = (args: string[]) =>
     exec.capture('npm', args, { cwd: ctx.workDir, signal: ctx.signal, timeoutMs });
   const scope = pkg.startsWith('@') ? [`${pkg.slice(0, pkg.indexOf('/'))}:registry`] : [];
-  const keys = ['cache', 'registry', ...scope];
+  const keys = ['cache', 'registry', 'before', 'min-release-age', ...scope];
   const result = await npm(['config', 'get', ...keys]);
   let env: Record<string, string> = {};
   if (result.code === 0) {
     env = printedSettings(keys, result.stdout);
   } else if (!result.timedOut && result.spawnErrorCode === undefined) {
-    const others = ['cache', ...scope];
-    const printed = await npm(['config', 'get', ...others]);
+    const others = await npm(['config', 'get', ...keys.filter((key) => key !== 'registry')]);
     const registry = await npm(['exec', '-c', 'node -p process.env.npm_config_registry']);
-    if (printed.code === 0 && registry.code === 0) {
-      env = {
-        ...printedSettings(others, printed.stdout),
-        ...printedSettings(['registry'], registry.stdout),
-      };
+    if (others.code === 0 && registry.code === 0) {
+      env = printedSettings(keys, `${others.stdout}\nregistry=${registry.stdout}`);
     }
   }
   return env.npm_config_cache === undefined

@@ -49,7 +49,16 @@ describe('npxPackage', () => {
     const { calls, commands, resolution } = await resolve({}, { pins: { codex: '1.2.3' } });
     expect(commands).toEqual([
       ['npx', '-y', '@openai/codex@1.2.3', '--version'],
-      ['npm', 'config', 'get', 'cache', 'registry', '@openai:registry'],
+      [
+        'npm',
+        'config',
+        'get',
+        'cache',
+        'registry',
+        'before',
+        'min-release-age',
+        '@openai:registry',
+      ],
     ]);
     for (const { options } of calls) {
       expect([options.cwd, options.env, options.inheritEnv]).toEqual([
@@ -143,17 +152,48 @@ describe('npxPackage', () => {
       },
     });
     const unscoped = await resolve({}, {}, 'opencode-ai');
-    expect(unscoped.commands.at(-1)).toEqual(['npm', 'config', 'get', 'cache', 'registry']);
+    expect(unscoped.commands.at(-1)).toEqual([
+      'npm',
+      'config',
+      'get',
+      'cache',
+      'registry',
+      'before',
+      'min-release-age',
+    ]);
+  });
+
+  test("the offline launch keeps the caller's release-age limits, which decide the document npm cached", async () => {
+    const before = 'Mon Nov 30 2026 16:00:00 GMT-0800 (Pacific Standard Time)';
+    for (const [printed, limits] of [
+      ['before=null\nmin-release-age=3\n', { 'npm_config_min-release-age': '3' }],
+      [`before=${before}\nmin-release-age=null\n`, { npm_config_before: before }],
+      // An npm that predates `min-release-age`.
+      ['before=null\nmin-release-age=undefined\n', {}],
+    ] as const) {
+      const stdout = `cache=/srv/.npm\nregistry=https://registry.npmjs.org/\n${printed}`;
+      const { resolution } = await resolve({ config: { stdout } }, {}, 'opencode-ai');
+      expect(resolution).toHaveProperty('client.env', {
+        npm_config_cache: '/srv/.npm',
+        npm_config_offline: 'true',
+        npm_config_registry: 'https://registry.npmjs.org/',
+        ...limits,
+      });
+    }
   });
 
   test('a registry URL npm refuses to print is read from what npm hands a script', async () => {
     const registry = 'https://user:pass@npm.corp.example/';
     for (const [pkg, rest, printed] of [
-      ['opencode-ai', ['cache'], '/srv/.npm\n'],
+      [
+        'opencode-ai',
+        ['cache', 'before', 'min-release-age'],
+        'cache=/srv/.npm\nbefore=null\nmin-release-age=3\n',
+      ],
       [
         '@openai/codex',
-        ['cache', '@openai:registry'],
-        'cache=/srv/.npm\n@openai:registry=undefined\n',
+        ['cache', 'before', 'min-release-age', '@openai:registry'],
+        'cache=/srv/.npm\nbefore=null\nmin-release-age=3\n@openai:registry=undefined\n',
       ],
     ] as const) {
       const commands: string[][] = [];
@@ -183,15 +223,11 @@ describe('npxPackage', () => {
         ['npm', 'config', 'get', ...rest],
         ['npm', 'exec', '-c', 'node -p process.env.npm_config_registry'],
       ]);
-      expect(resolution).toMatchObject({
-        client: {
-          env: {
-            npm_config_cache: '/srv/.npm',
-            npm_config_offline: 'true',
-            npm_config_registry: registry,
-          },
-        },
-        kind: 'resolved',
+      expect(resolution).toHaveProperty('client.env', {
+        npm_config_cache: '/srv/.npm',
+        'npm_config_min-release-age': '3',
+        npm_config_offline: 'true',
+        npm_config_registry: registry,
       });
     }
   });
