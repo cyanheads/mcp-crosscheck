@@ -43,11 +43,15 @@ bun run devcheck
 CROSSCHECK_E2E_NETWORK=1 bun test tests/e2e/inspector.test.ts tests/e2e/mcpo.test.ts
 CROSSCHECK_E2E_CODEX=1 bun test tests/e2e/codex.test.ts
 CROSSCHECK_E2E_CLAUDE_CODE=1 bun test tests/e2e/claude-code.test.ts
+CROSSCHECK_E2E_GEMINI=1 bun test tests/e2e/gemini.test.ts
+CROSSCHECK_E2E_OPENCODE=1 bun test tests/e2e/opencode.test.ts
+CROSSCHECK_E2E_CRUSH=1 bun test tests/e2e/crush.test.ts
+CROSSCHECK_E2E_COPILOT=1 bun test tests/e2e/copilot.test.ts
+CROSSCHECK_E2E_GOOSE=1 bun test tests/e2e/goose.test.ts
 ```
 
 - `CROSSCHECK_E2E_NETWORK` exercises Inspector and mcpo at their resolved releases; mcpo requires `uv` on `PATH`.
-- `CROSSCHECK_E2E_CODEX` exercises Codex CLI at its resolved release (`npx -y @openai/codex`) through its local provider intercept.
-- `CROSSCHECK_E2E_CLAUDE_CODE` exercises the installed Claude Code client through its local base-URL intercept.
+- Each other lane runs one capture-only client against its local model intercept. `CROSSCHECK_E2E_CLAUDE_CODE` and `CROSSCHECK_E2E_GOOSE` use the `claude` and `goose` on `PATH`; the rest install the client's latest release through `npx`.
 
 ## For agents
 

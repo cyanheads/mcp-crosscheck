@@ -18,7 +18,7 @@ Include a minimal reproduction where possible. You'll receive an acknowledgment 
 `mcp-crosscheck` spawns real clients against a server you point it at, and `--artifacts` writes what they produced to disk:
 
 - `ground-truth.json` and `mcpo.openapi.json` contain server-controlled data.
-- `codex.request.json` and `claude-code.request.json` are raw client requests and can carry prompt, session, and client metadata.
+- `<adapter>.request.json`, one for each capture-only client, is a raw client request and can carry prompt, session, path, and client metadata.
 
 Treat all of it as local-sensitive. Do not attach raw artifacts to issues, and redact credentials before pasting any output.
 

@@ -28,7 +28,8 @@ Runtime code under `src/` must stay Node-compatible; Bun-only APIs belong in tes
 | `src/schema.ts` | JSON Schema → the comparable `RenderedTool` / `RenderedProperty` model. Both sides normalize through here |
 | `src/invariants.ts` | Pure comparison. `fail` = breaks agents in the wild; `info` = recorded degradation |
 | `src/baseline.ts` | Strict v1 baseline parse, reconcile, atomic write |
-| `src/adapters/` | One file per client. `inspector` and `mcpo` run by default; `codex` and `claude-code` are opt-in and capture-only, and share the loopback model stand-in in `model-intercept.ts` |
+| `src/adapters/` | One file per client, registered in `index.ts`, the one list of adapters. `inspector` and `mcpo` run by default; the agent CLIs are opt-in and capture-only |
+| `src/adapters/capture-adapter.ts` | The flow every capture-only adapter runs through; an adapter supplies its source, configuration, command line, reader, and rename rule. Beside it: `client-source.ts` (npx prime or installed executable), `capture-environment.ts` (isolated environment and loopback fence), `model-intercept.ts` (the loopback model stand-in, which refuses all proxied traffic), `captured-tools.ts` (reading tools out of a request) |
 | `src/util/exec.ts` | The `Exec` seam every adapter spawns through — the reason failure paths are testable without real clients |
 | `tests/fixture-server/` | Bundled adversarial MCP server (stdio + streamable HTTP) the E2E suite runs against |
 
@@ -72,8 +73,9 @@ Every release goes through a gated release PR — "Release PR mode", mode `gated
 
 - **Info tier for output-schema drift.** A dropped output field can mislead a model about a result but drops no argument, so it never fails a run.
 - **Latest floats by default.** Adapters resolve their newest release unless pinned, and every run records the version it actually exercised — the drift being measured is a moving target.
-- **`claude-code` pins are exact-match, not install directives.** The adapter exercises the installed executable; a mismatched pin reports `adapter-broken` rather than silently testing a different client.
+- **`claude-code` and `goose` pins are exact-match, not install directives.** The adapter exercises the installed executable; a mismatched pin reports `adapter-broken` rather than silently testing a different client.
 - **Every client starts the target through one launcher.** Clients each apply `env`, `cwd`, and arguments their own way (Inspector rewrites `-e` and argv, Codex writes TOML keys, mcpo hands over its own environment), so a diff measured how the target launched as much as how the client rendered it. Handing every client the same launcher command line, with ground truth's exact launch in its spec, makes the launch identical by construction instead of by per-client escaping.
+- **A captured client's proxy is the intercept that refuses it.** Clients open connections of their own at startup, so an isolated configuration alone does not keep them on loopback. The proxy variables reach every client the same way and need no privileges or platform sandbox. Refused traffic can change what a client renders (Claude Code fetches the feature flags that decide its schema rewriting, so its adapter stores them), so an adapter's fenced capture is compared with an unfenced one, on older releases of the client too.
 - **`cross-spawn` stays on the major the MCP SDK depends on (7.x).** Ground truth starts the target through the SDK's stdio transport, which spawns with `cross-spawn`; the launcher must use the same spawner or launch parity is no longer by construction. 8.x also needs Node 22.13, above the `engines` floor. The `^7.1.2` floor excludes the releases affected by GHSA-w3gc-668g-rf8f (Windows command injection), since `package.json` is what consumers resolve from.
 - **The `Exec` seam is a test seam, not an abstraction layer.** It carries exactly the two calls `exec.ts` offers and should not grow to hide process details.
 - **Branch `required` never becomes an unconditional requirement.** A requirement inside an `anyOf`/`oneOf` branch holds only when that branch applies, so the normalizer excludes it by construction.

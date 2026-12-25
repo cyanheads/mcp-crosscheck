@@ -41,6 +41,11 @@ body:
         - mcpo
         - Codex CLI
         - Claude Code
+        - Gemini CLI
+        - OpenCode
+        - Crush
+        - GitHub Copilot CLI
+        - Goose
     validations:
       required: true
   - type: input

@@ -45,7 +45,7 @@ import('./dist/index.js').then(({ compareSurface, renderedToolFromJsonSchema }) 
 
 ## Redact before posting
 
-This repo is public. `--artifacts` output is local-sensitive: `ground-truth.json` and `mcpo.openapi.json` carry server-controlled data, and raw `codex.request.json` / `claude-code.request.json` carry prompt, session, and client metadata. Never attach them raw. Replace credentials, auth headers, tokens, and private endpoints with obvious placeholders (`REDACTED`) — partial masking is not redaction.
+This repo is public. `--artifacts` output is local-sensitive: `ground-truth.json` and `mcpo.openapi.json` carry server-controlled data, and a capture-only client's raw `<adapter>.request.json` carries prompt, session, path, and client metadata. Never attach them raw. Replace credentials, auth headers, tokens, and private endpoints with obvious placeholders (`REDACTED`) — partial masking is not redaction.
 
 ## Filing
 
@@ -86,7 +86,7 @@ ISSUE
 
 ### Titles
 
-`type(scope): description` — type is `bug`, `feat`, `docs`, or `chore`; scope is `engine`, `adapter`, a specific adapter name (`inspector`, `mcpo`, `codex`, `claude-code`), `cli`, `baseline`, or `exec`.
+`type(scope): description` — type is `bug`, `feat`, `docs`, or `chore`; scope is `engine`, `adapter`, a specific adapter name (`inspector`, `mcpo`, `codex`, `claude-code`, `gemini`, `opencode`, `crush`, `copilot`, `goose`), `cli`, `baseline`, or `exec`.
 
 - `bug(cli): --adapters accepts inherited Object.prototype keys`
 - `feat(engine): report a changed constraint value, not only a dropped keyword`

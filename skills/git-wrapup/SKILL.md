@@ -25,6 +25,11 @@ When the change touches an adapter's capture path, run its opt-in lane too — t
 CROSSCHECK_E2E_NETWORK=1 bun test tests/e2e/inspector.test.ts tests/e2e/mcpo.test.ts      # inspector + mcpo, needs uv on PATH
 CROSSCHECK_E2E_CODEX=1 bun test tests/e2e/codex.test.ts
 CROSSCHECK_E2E_CLAUDE_CODE=1 bun test tests/e2e/claude-code.test.ts
+CROSSCHECK_E2E_GEMINI=1 bun test tests/e2e/gemini.test.ts
+CROSSCHECK_E2E_OPENCODE=1 bun test tests/e2e/opencode.test.ts
+CROSSCHECK_E2E_CRUSH=1 bun test tests/e2e/crush.test.ts
+CROSSCHECK_E2E_COPILOT=1 bun test tests/e2e/copilot.test.ts
+CROSSCHECK_E2E_GOOSE=1 bun test tests/e2e/goose.test.ts
 ```
 
 A validated client capture that changed also needs a dated measurement in `docs/adapters.md`.

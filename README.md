@@ -29,12 +29,12 @@ npx mcp-crosscheck --http https://example.com/mcp --header 'Authorization: Beare
 # verify one safe tool call with exact arguments
 npx mcp-crosscheck --canary 'echo_message={"message":"probe"}' -- node ./dist/index.js
 
-# include the opt-in agent CLI adapters
-npx mcp-crosscheck --adapters inspector,mcpo,codex,claude-code -- node ./dist/index.js
+# choose the clients, opt-in agent CLIs included
+npx mcp-crosscheck --adapters inspector,mcpo,codex,claude-code,gemini -- node ./dist/index.js
 ```
 
 Requires Node 22 or newer. The mcpo adapter also requires [`uv`](https://docs.astral.sh/uv/) on `PATH`.
-Windows support is verified on Node 22.21.0, including the built CLI, stdio fixture, timeout handling, and descendant process cleanup.
+Windows support is verified on Node 22.24.0 with every client except Goose: the built CLI over stdio and streamable HTTP, a server that never answers, and Ctrl-C mid-run, with no process or scratch file left behind.
 
 Exit codes: `0` pass, `1` findings or runtime failure, `2` usage error. Ctrl-C, SIGTERM, or a closed terminal (SIGHUP) stops the running client, removes the run's scratch files, and ends with the signal's own status (`130`, `143`, `129`).
 
@@ -43,7 +43,7 @@ Exit codes: `0` pass, `1` findings or runtime failure, `2` usage error. Ctrl-C, 
 | Tier | Findings |
 |:--|:--|
 | **fail** | Missing tools or input properties; input properties a rendered `additionalProperties: false` excludes; empty request bodies; properties that lose their advertised type information or change their explicit type; descriptions rendered missing or blank; lost `required` markers; adapter launch, MCP handshake, or canary failures; client output crosscheck cannot read, such as a capture that does not parse or that runs past the capture limit; a `tools/list` walk that stops before the server's last page |
-| **info** | Tool names a client rewrites, matched to the advertised tool and compared under its name; dropped constraints such as `enum`, `minimum`, and `pattern`, or changed constraint values; truncated or rewritten descriptions; ignored root `anyOf`/`oneOf`; missing, untyped, or explicitly retyped `outputSchema` fields; a root `$schema` naming a dialect the MCP TypeScript SDK v2 client does not recognize (anything but 2020-12, 2019-09, draft-07, and draft-06; it rejects every call to a tool whose `outputSchema` declares one); a tool definition that clients on `@modelcontextprotocol/sdk` 1.x reject, such as a boolean property schema or a non-object `outputSchema` root, which makes them reject the whole `tools/list` result |
+| **info** | Tool names a client rewrites, hashes, or shortens, matched to the advertised tool and compared under its name; dropped constraints such as `enum`, `minimum`, and `pattern`, or changed constraint values; truncated or rewritten descriptions; ignored root `anyOf`/`oneOf`; missing, untyped, or explicitly retyped `outputSchema` fields; a root `$schema` naming a dialect the MCP TypeScript SDK v2 client does not recognize (anything but 2020-12, 2019-09, draft-07, and draft-06; it rejects every call to a tool whose `outputSchema` declares one); a tool definition that clients on `@modelcontextprotocol/sdk` 1.x reject, such as a boolean property schema or a non-object `outputSchema` root, which makes them reject the whole `tools/list` result |
 
 Input checks recurse through nested objects and array items, including fields declared in `allOf` members and `anyOf`/`oneOf` branches. When an adapter exposes a result model, output-schema drift stays informational because it can mislead a model about a result but does not drop an argument.
 
@@ -62,11 +62,26 @@ The optional canary uses one tool and the exact arguments you provide. Crosschec
 | [MCP Inspector](https://github.com/modelcontextprotocol/inspector) | yes | stdio, HTTP | Verbatim `tools/list` plus an optional canary call |
 | [mcpo](https://github.com/open-webui/mcpo) | yes | stdio, HTTP | Generated OpenAPI document plus an optional POST canary |
 | [Codex CLI](https://github.com/openai/codex) | no | stdio, HTTP | Converted function schemas from a local provider intercept; capture-only |
-| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | no | stdio | Converted input schemas from an isolated local base-URL intercept; capture-only |
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | no | stdio, HTTP | Converted input schemas from an isolated local base-URL intercept; capture-only |
+| [Gemini CLI](https://github.com/google-gemini/gemini-cli) | no | stdio, HTTP | Converted function declarations from a local provider intercept; capture-only |
+| [OpenCode](https://github.com/anomalyco/opencode) | no | stdio, HTTP | Converted function schemas from a local provider intercept; capture-only |
+| [Crush](https://github.com/charmbracelet/crush) | no | stdio, HTTP | Converted function schemas from a local provider intercept; capture-only |
+| [GitHub Copilot CLI](https://github.com/github/copilot-cli) | no | stdio, HTTP | Converted input schemas from a local bring-your-own-key provider intercept; capture-only |
+| [Goose](https://github.com/aaif-goose/goose) | no | stdio, HTTP | Converted function schemas from a local OpenAI-compatible intercept; capture-only |
 
-Codex runs with a clean environment and throwaway `HOME`/`CODEX_HOME`. Beyond `PATH`, it takes only npm's cache directory from your setup, where a `--version` prime run with your npm configuration has installed the release. HTTP header values reach Codex through generated environment-variable names referenced by its isolated TOML. Claude Code runs with isolated `HOME` and `CLAUDE_CONFIG_DIR`, `--bare`, dummy auth, and a loopback-only model endpoint. Both stop after the tools-bearing request is captured, without logging in or contacting a model service. See [adapter profiles and frozen measurements](docs/adapters.md) for the tested versions and schema evidence.
+`--adapters` takes `inspector`, `mcpo`, `codex`, `claude-code`, `gemini`, `opencode`, `crush`, `copilot`, and `goose`.
 
-Package-backed adapters resolve their latest release by default: an unpinned run asks the registry once, spawns that exact release for every invocation, and the report names it. Claude Code exercises the installed `claude` executable (on Windows, the native installer's `claude.exe`) and reports its actual version. A `claude-code` pin is an exact requirement: the adapter reports `adapter-broken` without launching when the installed version differs. Pin versions when you need a fixed comparison:
+The capture-only clients run with a clean environment, a throwaway `HOME`, a dummy key, and a model endpoint on loopback. They stop once the request carrying the tools is captured, without logging in or contacting a model service. Their proxy variables point at that same endpoint, which refuses everything else, so the update checks and telemetry a client attempts at startup do not leave the machine. HTTP header values reach them only through environment variables, never through a config file or a command line.
+
+Package-backed clients (all but Claude Code and Goose) resolve their latest release by default: an unpinned run asks the registry once, spawns that exact release for every invocation, and the report names it. The npm ones among the capture-only clients are installed into your npm cache first, with your npm configuration, and then run offline from there. Two installs are larger than an npm package: Crush downloads its binary from the project's GitHub release, and Copilot CLI unpacks about 350 MB for each release into the package cache your own Copilot CLI uses.
+
+Claude Code and Goose exercise the installed `claude` (on Windows, the native installer's `claude.exe`) and `goose`, and report their actual version. A pin for either is an exact requirement: the adapter reports `adapter-broken` without launching when the installed version differs.
+
+Some clients give up on a slow server sooner than `--timeout` allows, with no setting to change it: Inspector and OpenCode after 60 s, Crush and Goose after 10 s. That is reported as a handshake failure, because it is what the client does with that server.
+
+For an HTTPS server behind a private certificate authority, set `NODE_EXTRA_CA_CERTS` for ground truth and the Node-based clients, and `SSL_CERT_FILE` as well for Codex and Crush.
+
+See [adapter profiles and frozen measurements](docs/adapters.md) for the tested versions, each client's limits, and schema evidence. Pin versions when you need a fixed comparison:
 
 ```sh
 mcp-crosscheck --pin mcpo=0.0.20 -- node ./dist/index.js
@@ -156,9 +171,9 @@ bun run devcheck
 
 Issues are the contribution path. See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for filing a bug, feature, or adapter request, and for the opt-in client lanes; report vulnerabilities privately per [SECURITY.md](.github/SECURITY.md).
 
-All `--artifacts` output is local-sensitive. `ground-truth.json` and `mcpo.openapi.json` can contain server-controlled data; raw `codex.request.json` and `claude-code.request.json` can also contain prompt, session, and client metadata. Exact header-value redaction applies to the free text of crosscheck-owned diagnostics and reports, not to their structured fields, arbitrary server echoes, or raw captures.
+All `--artifacts` output is local-sensitive. `ground-truth.json` and `mcpo.openapi.json` can contain server-controlled data; the raw `<adapter>.request.json` of a capture-only client can also contain prompt, session, path, and client metadata. Exact header-value redaction applies to the free text of crosscheck-owned diagnostics and reports, not to their structured fields, arbitrary server echoes, or raw captures.
 
-The default suite is hermetic. Set `CROSSCHECK_E2E_NETWORK=1` to exercise Inspector and mcpo at their current releases, `CROSSCHECK_E2E_CODEX=1` for Codex, or `CROSSCHECK_E2E_CLAUDE_CODE=1` for the installed Claude Code client.
+The default suite is hermetic. Set `CROSSCHECK_E2E_NETWORK=1` to exercise Inspector and mcpo at their current releases, or `CROSSCHECK_E2E_<NAME>=1` for one capture-only client, such as `CROSSCHECK_E2E_CODEX=1`. The [contributing guide](.github/CONTRIBUTING.md#reproducing-from-source) lists them.
 
 ## License
 
