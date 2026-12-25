@@ -109,6 +109,52 @@ describe('npxPackage', () => {
     });
   });
 
+  test('a release-age limit that rules the latest release out: an unpinned run takes the newest one within it, a pinned run fails', async () => {
+    const refused = {
+      code: 1,
+      stderr:
+        'npm error code ETARGET\nnpm error notarget No matching version found for @openai/codex@0.169.0 with a date before 12/18/2026.\n',
+      stdout: '',
+    };
+    const within = { stdout: 'codex-cli 0.165.2\n' };
+    async function under(latest: Partial<ExecResult>, pins: AdapterContext['pins']) {
+      const commands: string[] = [];
+      const npm = npxExec(never);
+      const exec: Exec = {
+        capture: (command, args, options) => {
+          commands.push([command, ...args].join(' '));
+          if (command !== 'npx') return npm.capture(command, args, options);
+          const answer = args.includes('@openai/codex@latest') ? latest : refused;
+          return Promise.resolve({ ...EXEC_DEFAULT, ...answer });
+        },
+        spawn: never,
+      };
+      const request = { ctx: context(exec, { pins }), exec, home: '/run/home' };
+      const resolution = await npxPackage('@openai/codex')({ ...request, name: 'codex' });
+      return { primes: commands.filter((command) => command.startsWith('npx ')), resolution };
+    }
+
+    const unpinned = await under(within, {});
+    expect(unpinned.primes).toEqual([
+      'npx -y @openai/codex@0.169.0 --version',
+      'npx -y @openai/codex@latest --version',
+    ]);
+    expect(unpinned.resolution).toMatchObject({
+      client: { args: ['-y', '@openai/codex@latest'], version: '0.165.2' },
+      kind: 'resolved',
+    });
+
+    const none = await under(refused, {});
+    expect(none.resolution).toMatchObject({ kind: 'unavailable', version: null });
+    expect(detailOf(none.resolution)).toStartWith(
+      'codex could not be installed with npx -y @openai/codex@latest --version — npm error code ETARGET',
+    );
+
+    const pinned = await under(within, { codex: '0.169.0' });
+    expect(pinned.primes).toEqual(['npx -y @openai/codex@0.169.0 --version']);
+    expect(pinned.resolution).toMatchObject({ kind: 'unavailable', version: '0.169.0' });
+  });
+
   test('the version a prime reports is a word of its own, not part of a download it names', async () => {
     // What Crush 1.2.1 prints when its binary is fetched at the first start.
     const stdout =

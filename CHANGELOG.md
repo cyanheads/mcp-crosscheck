@@ -14,7 +14,7 @@ Five more agent CLIs, and captures that stay on loopback.
 - Ground truth, Claude Code, and Inspector 2.x wait for a slow server as long as `--timeout`. They gave up on it after 60, 30, and 15 seconds. The MCP SDK inside Inspector still ends `initialize` at 60 seconds, which no flag changes.
 - The text report carries no colour codes when stdout is not a terminal, or when `NO_COLOR` is set, on Node 22.0 to 22.7 as on later releases. (#76)
 - On Windows, Codex and Claude Code captures no longer use your own profile and temp directories.
-- The install step of a Codex run no longer writes to your own `~/.codex`. When it fails, the run stops there as `adapter-broken` with the reason, and the capture that follows it runs offline from your npm cache.
+- The install step of a Codex run no longer writes to your own `~/.codex`. When it fails, the run stops there as `adapter-broken` with the reason, and the capture that follows it runs offline from your npm cache. Your npm release-age limit (`min-release-age`, `before`) now applies to it: an unpinned run takes the newest release within the limit, and a pin outside it is `adapter-broken`.
 - For library consumers: `AdapterName` gains the five names, `ToolRenameChange` gains `shortened` (a name cut to a length limit without a hash), `Adapter` gains an optional `artifact`, and each new adapter exports its `…ToolRenames` and `surfaceFrom…Body`. A `switch` or `Record` that is exhaustive over either type needs the new members to compile.
 
 ## 0.3.1 — 2026-12-25

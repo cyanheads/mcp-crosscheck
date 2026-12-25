@@ -6,8 +6,8 @@
  * launch's fence, and answer with the command line that starts the client and
  * the version it is, or with why it cannot run.
  *
- * Every npx call in a run names one exact spec, so the release reported is the
- * release that ran. A `--version` prime installs it into the caller's npm
+ * The prime and the launch name one spec, so the release reported is the release
+ * that ran. A `--version` prime installs it into the caller's npm
  * cache, and the launch, which cannot reach a registry from behind the fence,
  * runs it offline from there.
  */
@@ -134,10 +134,14 @@ async function npmLaunchSettings(
 
 /**
  * An npm package run through npx: the pinned release, or the registry's latest,
- * installed by one `npx -y <package>@<version> --version` prime. The prime
- * really starts the client, because an install can succeed and leave one that
- * cannot start: npm 12 skips install scripts unless `npm_config_allow_scripts`
- * names the package.
+ * installed by one `npx -y <package>@<version> --version` prime. `npm view`
+ * names the latest release even when the caller's release-age limit rules it
+ * out; an unpinned run then installs `@latest`, for which npx takes the newest
+ * release within the limit.
+ *
+ * The prime really starts the client, because an install can succeed and leave
+ * one that cannot start: npm 12 skips install scripts unless
+ * `npm_config_allow_scripts` names the package.
  *
  * `primeEnv` adds names to the prime's inherited environment: an npm setting
  * like that one, or the state directory of a client that writes to it even to
@@ -151,18 +155,25 @@ export function npxPackage(
   return async (request) => {
     const { ctx, exec, home, name } = request;
     const pin = ctx.pins[name];
-    const registryVersion =
-      pin === undefined ? await npmLatestVersion(pkg, ctx.workDir, exec, ctx.signal) : null;
-    const spec = `${pkg}@${pin ?? registryVersion ?? 'latest'}`;
     const timeoutMs = Math.min(ctx.timeoutMs, INSTALL_BUDGET_MS);
-    const prime = await exec.capture('npx', ['-y', spec, '--version'], {
-      cwd: ctx.workDir,
-      ...(options.primeEnv === undefined ? {} : { env: options.primeEnv(home) }),
-      signal: ctx.signal,
-      timeoutMs,
-    });
-    const version =
-      pin ?? registryVersion ?? prime.stdout.trim().match(VERSION_PATTERN)?.[0] ?? null;
+    const install = (spec: string) =>
+      exec.capture('npx', ['-y', spec, '--version'], {
+        cwd: ctx.workDir,
+        ...(options.primeEnv === undefined ? {} : { env: options.primeEnv(home) }),
+        signal: ctx.signal,
+        timeoutMs,
+      });
+
+    let named = pin ?? (await npmLatestVersion(pkg, ctx.workDir, exec, ctx.signal));
+    let spec = `${pkg}@${named ?? 'latest'}`;
+    let prime = await install(spec);
+    const ruledOut = prime.code !== 0 && /\bETARGET\b/.test(prime.stderr);
+    if (ruledOut && pin === undefined && named !== null) {
+      named = null;
+      spec = `${pkg}@latest`;
+      prime = await install(spec);
+    }
+    const version = named ?? prime.stdout.trim().match(VERSION_PATTERN)?.[0] ?? null;
     const unavailable = (detail: string) => ({ detail, kind: 'unavailable', version }) as const;
 
     if (prime.spawnErrorCode !== undefined) {
