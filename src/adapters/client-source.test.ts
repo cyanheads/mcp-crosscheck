@@ -155,6 +155,18 @@ describe('npxPackage', () => {
     expect(pinned.resolution).toMatchObject({ kind: 'unavailable', version: '0.169.0' });
   });
 
+  test('an unpinned install that fails for any other reason is not tried again', async () => {
+    const { commands, resolution } = await resolve(
+      { prime: { code: 1, stderr: 'npm error code E404', stdout: '' } },
+      { pins: {} },
+    );
+    expect(commands).toEqual([
+      ['npm', 'view', '@openai/codex', 'version'],
+      ['npx', '-y', '@openai/codex@0.169.0', '--version'],
+    ]);
+    expect(resolution).toMatchObject({ kind: 'unavailable', version: '0.169.0' });
+  });
+
   test('the version a prime reports is a word of its own, not part of a download it names', async () => {
     // What Crush 1.2.1 prints when its binary is fetched at the first start.
     const stdout =

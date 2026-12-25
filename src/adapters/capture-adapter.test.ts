@@ -436,6 +436,24 @@ describe('captureAdapter: what the client is started with', () => {
     });
   });
 
+  test("the caller's certificate settings reach it for an HTTPS target alone", async () => {
+    const saved = process.env.SSL_CERT_FILE;
+    process.env.SSL_CERT_FILE = '/caller/bundle.pem';
+    try {
+      for (const [url, expected] of [
+        ['https://mcp.example.com/mcp', '/caller/bundle.pem'],
+        ['http://mcp.example.com/mcp', undefined],
+      ] as const) {
+        const fake = posting([ECHO_BODY]);
+        await run(fake.spawn, {}, { target: { kind: 'http', url } });
+        expect(fake.options().env?.SSL_CERT_FILE).toBe(expected);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.SSL_CERT_FILE;
+      else process.env.SSL_CERT_FILE = saved;
+    }
+  });
+
   test('without a PATH there is nothing to start it from', async () => {
     const saved = process.env.PATH;
     process.env.PATH = '';
