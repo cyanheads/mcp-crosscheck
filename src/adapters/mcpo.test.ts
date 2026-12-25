@@ -25,7 +25,7 @@ import {
 } from '../../tests/helpers/fake-exec.js';
 import { compareSurface } from '../invariants.js';
 import { createRedactor } from '../redact.js';
-import type { Exec, SpawnOptions } from '../util/exec.js';
+import type { ChildExit, Exec, SpawnOptions } from '../util/exec.js';
 import { mcpoAdapter, surfaceFromOpenApiDoc } from './mcpo.js';
 
 const { context, workDir } = adapterHarness('crosscheck-mcpo-');
@@ -297,6 +297,33 @@ describe('mcpo', () => {
     );
     expect(result.status).toBe('ok');
     expect(served.documents).toBe(1);
+  });
+
+  test('a run lasts until the proxy it killed has ended, and with it the target holding its output', async () => {
+    const serve = openApiSpawn(OPENAPI_DOC);
+    const killed = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<ChildExit>();
+    let settled = false;
+    const run = mcpoAdapter
+      .run(
+        context(
+          spawnExec((...spawned) => {
+            const proxy = serve(...spawned);
+            const kill = () => {
+              proxy.kill();
+              killed.resolve();
+            };
+            return { ...proxy, exited: ended.promise, kill };
+          }),
+        ),
+      )
+      .finally(() => (settled = true));
+    await killed.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+
+    ended.resolve({ code: null, signal: 'SIGKILL' });
+    expect((await run).status).toBe('ok');
   });
 
   test('adapter-broken: uvx is not on PATH, and the detail says what provides it', async () => {

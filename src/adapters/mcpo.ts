@@ -293,6 +293,10 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
     return finish({ canary, status: 'ok', statusDetail: null, surface });
   } finally {
     proc.kill();
+    // mcpo's stdio client starts the target in a session of its own, out of the
+    // kill's reach until its launcher sees mcpo gone. It holds mcpo's stderr, so
+    // this wait keeps the server under test from outliving the run.
+    await proc.exited;
   }
 }
 

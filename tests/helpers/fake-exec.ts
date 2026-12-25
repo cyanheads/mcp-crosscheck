@@ -10,7 +10,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AdapterContext } from '../../src/types.js';
-import type { Exec, ExecOptions, ExecResult, ManagedProcess } from '../../src/util/exec.js';
+import type {
+  ChildExit,
+  Exec,
+  ExecOptions,
+  ExecResult,
+  ManagedProcess,
+} from '../../src/util/exec.js';
 
 export interface AdapterHarness {
   context(exec: Exec, overrides?: Partial<AdapterContext>): AdapterContext;
@@ -58,7 +64,6 @@ export const EXEC_DEFAULT: ExecResult = {
   stdout: '',
   timedOut: false,
 };
-const NEVER_EXITS = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(() => {});
 const INSTALL_PREAMBLE = Array.from(
   { length: 30 },
   (_, index) => `resolving package dependency ${index}`,
@@ -77,9 +82,10 @@ export const RICH_IMPORT_FAILURE = [
 ].join('\n');
 
 /**
- * A managed-process stub. `exited` settles only when the scenario says the child
- * died, with exit code 1, or as a command that never started when
- * `spawnErrorCode` is set (which implies `exited`).
+ * A managed-process stub. `exited` settles at once when the scenario says the
+ * child died, with exit code 1, or as a command that never started when
+ * `spawnErrorCode` is set (which implies `exited`). Any other child runs until
+ * it is killed.
  */
 export function managed(opts: {
   exited?: boolean;
@@ -88,16 +94,21 @@ export function managed(opts: {
   stderr?: string;
 }): ManagedProcess {
   const exited = opts.exited === true || opts.spawnErrorCode !== undefined;
+  const end = Promise.withResolvers<ChildExit>();
+  if (exited) {
+    end.resolve(
+      opts.spawnErrorCode === undefined
+        ? { code: 1, signal: null }
+        : { code: null, signal: null, spawnErrorCode: opts.spawnErrorCode },
+    );
+  }
   return {
-    exited: !exited
-      ? NEVER_EXITS
-      : Promise.resolve(
-          opts.spawnErrorCode === undefined
-            ? { code: 1, signal: null }
-            : { code: null, signal: null, spawnErrorCode: opts.spawnErrorCode },
-        ),
+    exited: end.promise,
     hasExited: () => exited,
-    kill: () => opts.onKill?.(),
+    kill: () => {
+      opts.onKill?.();
+      end.resolve({ code: null, signal: 'SIGKILL' });
+    },
     stderrTail: () => opts.stderr ?? '',
     stdoutTail: () => '',
   };
