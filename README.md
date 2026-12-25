@@ -79,7 +79,7 @@ Claude Code and Goose exercise the installed `claude` (on Windows, the native in
 
 Some clients give up on a slow server sooner than `--timeout` allows, with no setting to change it: Inspector and OpenCode after 60 s, Crush and Goose after 10 s. That is reported as a handshake failure, because it is what the client does with that server.
 
-For an HTTPS server behind a private certificate authority, set `NODE_EXTRA_CA_CERTS` for ground truth and the Node-based clients, and `SSL_CERT_FILE` as well for Codex and Crush.
+For an HTTPS server behind a private certificate authority, set `NODE_EXTRA_CA_CERTS` for ground truth and the Node-based clients, and `SSL_CERT_FILE` as well for Codex and Crush. Name a bundle there that also holds the public authorities, since some Node builds then trust nothing else and npm cannot reach its registry.
 
 See [adapter profiles and frozen measurements](docs/adapters.md) for the tested versions, each client's limits, and schema evidence. Pin versions when you need a fixed comparison:
 
