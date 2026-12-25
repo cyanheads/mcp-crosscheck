@@ -1,9 +1,11 @@
 /**
  * @file src/report.test.ts
  * Both report surfaces — the human table and the `--json` document — for a
- * capture failure and a renamed tool, built from the engine's own findings.
+ * capture failure and a renamed tool, built from the engine's own findings, and
+ * when the human table carries colour.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import * as util from 'node:util';
 import { stripVTControlCharacters } from 'node:util';
 
 import { buildFindings } from './invariants.js';
@@ -143,5 +145,71 @@ describe('capture failures and renamed tools in both report surfaces', () => {
         },
       ],
     ]);
+  });
+});
+
+describe('colour in the human report', () => {
+  const COLOR_VARIABLES = [
+    'CI',
+    'COLORTERM',
+    'FORCE_COLOR',
+    'NODE_DISABLE_COLORS',
+    'NO_COLOR',
+    'TEAMCITY_VERSION',
+    'TERM',
+  ];
+  const { styleText } = util;
+  const real = { ...util };
+  const savedEnv = new Map(COLOR_VARIABLES.map((name) => [name, process.env[name]]));
+  const savedIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+
+  beforeEach(() => {
+    for (const name of COLOR_VARIABLES) delete process.env[name];
+    // Node 22.0 to 22.7: `styleText` takes no options and always styles.
+    mock.module('node:util', () => ({
+      ...real,
+      styleText: (format: Parameters<typeof styleText>[0], text: string) =>
+        styleText(format, text, { validateStream: false }),
+    }));
+  });
+
+  afterEach(() => {
+    mock.module('node:util', () => real);
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    if (savedIsTTY === undefined) Reflect.deleteProperty(process.stdout, 'isTTY');
+    else Object.defineProperty(process.stdout, 'isTTY', savedIsTTY);
+  });
+
+  test.each([
+    { colored: false, env: {}, isTTY: false, when: 'stdout is a pipe or a file' },
+    { colored: true, env: { TERM: 'xterm-256color' }, isTTY: true, when: 'stdout is a terminal' },
+    {
+      colored: false,
+      env: { NO_COLOR: '1', TERM: 'xterm-256color' },
+      isTTY: true,
+      when: 'NO_COLOR is set on a terminal',
+    },
+    { colored: false, env: { TERM: 'dumb' }, isTTY: true, when: 'the terminal has no colour' },
+    {
+      colored: true,
+      env: { FORCE_COLOR: '1' },
+      isTTY: false,
+      when: 'FORCE_COLOR is set on a pipe',
+    },
+    {
+      colored: false,
+      env: { FORCE_COLOR: '0', TERM: 'xterm-256color' },
+      isTTY: true,
+      when: 'FORCE_COLOR=0 is set on a terminal',
+    },
+  ])('$when: coloured $colored', ({ colored, env, isTTY }) => {
+    Object.assign(process.env, env);
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: isTTY });
+    const human = renderHumanReport(report);
+    expect(human !== stripVTControlCharacters(human)).toBe(colored);
+    expect(stripVTControlCharacters(human)).toContain('inspector (v2.8.0, 1.2s) 1 FAIL');
   });
 });

@@ -3,6 +3,7 @@
  * Report rendering: a colorized human table on stdout, or the stable `--json`
  * shape for scripted consumers. Progress logging stays on stderr either way.
  */
+import { WriteStream } from 'node:tty';
 import { styleText } from 'node:util';
 
 import { redactReport } from './redact.js';
@@ -24,8 +25,18 @@ export function truncationNote(truncation: GroundTruthTruncation): string {
   return `tools/list stopped after ${truncation.pagesRead} page(s): ${TRUNCATION_REASONS[truncation.reason]}`;
 }
 
+/**
+ * Whether the report may carry colour: stdout is a terminal that shows it, or `FORCE_COLOR` asks
+ * for it. `getColorDepth` reads `FORCE_COLOR`, `NO_COLOR`, `NODE_DISABLE_COLORS`, and `TERM`.
+ */
+function showsColor(): boolean {
+  if (process.env.FORCE_COLOR === undefined && !process.stdout.isTTY) return false;
+  return WriteStream.prototype.getColorDepth() > 2;
+}
+
+// Decided here, not by `styleText`: before Node 22.8 it ignores its options and always styles.
 function paint(format: Parameters<typeof styleText>[0], text: string): string {
-  return styleText(format, text, { validateStream: true });
+  return showsColor() ? styleText(format, text, { validateStream: false }) : text;
 }
 
 function severityTag(finding: Finding): string {
