@@ -459,7 +459,7 @@ describe('baseline parser and serialization', () => {
         baselineVersion: 1,
         entries: [{ adapter: 'claude-code', evidence, path: 'files.read', rule }],
       });
-    for (const change of ['hashed', 'sanitized'] as const) {
+    for (const change of ['hashed', 'sanitized', 'shortened'] as const) {
       expect(
         parseBaseline(entry('tool-renamed', { change, kind: 'tool-renamed' })).entries,
       ).toEqual([
@@ -474,6 +474,7 @@ describe('baseline parser and serialization', () => {
     for (const text of [
       entry('tool-renamed', { kind: 'tool-renamed' }),
       entry('tool-renamed', { change: 'truncated', kind: 'tool-renamed' }),
+      entry('tool-renamed', { change: 'toString', kind: 'tool-renamed' }),
       entry('tool-renamed', { change: 'sanitized', kind: 'tool-renamed', rendered: 'files_read' }),
       entry('tool-missing', { change: 'sanitized', kind: 'tool-renamed' }),
       entry('tool-renamed', { kind: 'tool-missing' }),

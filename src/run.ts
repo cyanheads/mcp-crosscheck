@@ -10,7 +10,12 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ADAPTERS, isAdapterName } from './adapters/index.js';
+import {
+  ADAPTERS,
+  CAPTURE_ARTIFACTS,
+  isAdapterName,
+  unknownAdapterMessage,
+} from './adapters/index.js';
 import {
   BaselineValidationError,
   parseBaseline,
@@ -91,13 +96,8 @@ export interface CrosscheckOptions {
   updateBaseline?: boolean;
 }
 
-const GENERATED_ARTIFACT_NAMES = [
-  'claude-code.request.json',
-  'codex.request.json',
-  'ground-truth.json',
-  'mcpo.openapi.json',
-  'report.json',
-] as const;
+/** Every file a run can write into the artifacts directory, which a baseline must not alias. */
+const GENERATED_ARTIFACT_NAMES = ['ground-truth.json', 'report.json', ...CAPTURE_ARTIFACTS];
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
 /**
@@ -120,9 +120,7 @@ function assertAdapterSelection(
   const selected = new Set<string>();
   for (const name of adapters) {
     if (!isAdapterName(name)) {
-      throw new CrosscheckUsageError(
-        `unknown adapter "${name}" — known adapters: inspector, mcpo, codex, claude-code`,
-      );
+      throw new CrosscheckUsageError(unknownAdapterMessage(name));
     }
     if (selected.has(name)) {
       throw new CrosscheckUsageError(`adapter "${name}" is selected more than once`);

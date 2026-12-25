@@ -104,6 +104,8 @@ describe('inspector orchestration', () => {
         process.execPath,
         LAUNCHER,
         specPath,
+        '--connect-timeout',
+        '0',
       ]);
       expect(args).not.toContain('-e');
       expect(args).not.toContain('--flag');

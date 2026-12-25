@@ -16,6 +16,9 @@
  *   6. claude-code   — `tests/e2e/claude-code.test.ts`, CROSSCHECK_E2E_CLAUDE_CODE=1
  *      (installed Claude Code)
  *
+ * Every other capture-only client's lane follows 5 and 6: `tests/e2e/<name>.test.ts`,
+ * gated on CROSSCHECK_E2E_<NAME>=1.
+ *
  * A bare `bun test` runs lanes 1 and 2 plus each client file's ungated
  * orchestration tests, which drive `runCrosscheck` through a fake `Exec`: no
  * network, no binaries beyond bun itself. The gated lanes resolve their clients
@@ -31,8 +34,9 @@ import { join } from 'node:path';
 
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-import type { CanarySpec } from '../../src/types.js';
-import { type ExecResult, execCapture } from '../../src/util/exec.js';
+import type { CanarySpec, RunReport, TargetSpec } from '../../src/types.js';
+import { type ExecResult, execCapture, spawnManaged } from '../../src/util/exec.js';
+import { getFreePort, waitForReady } from '../../src/util/net.js';
 
 export const REPO_ROOT = join(import.meta.dir, '..', '..');
 export const CLI = join(REPO_ROOT, 'src', 'cli.ts');
@@ -52,6 +56,27 @@ export const NESTED_CANARY: CanarySpec = {
   tool: 'nested_config',
 };
 
+/** The fixture as a stdio target, and as the tail of a CLI command line. */
+export const FIXTURE_TARGET: Extract<TargetSpec, { kind: 'stdio' }> = {
+  args: [FIXTURE_SERVER],
+  command: process.execPath,
+  env: {},
+  kind: 'stdio',
+};
+export const FIXTURE_ARGS = ['--', process.execPath, FIXTURE_SERVER];
+
+/** The fixture, advertising `tools` in place of its own. */
+export function fixtureAdvertising(tools: unknown[]): TargetSpec {
+  return { ...FIXTURE_TARGET, env: { MCP_FIXTURE_TOOLS: JSON.stringify(tools) } };
+}
+
+/** A minimal advertised tool. */
+export const minimal = (name: string) => ({ inputSchema: { type: 'object' }, name });
+
+/** The first adapter's findings, as `[rule, path]` pairs. */
+export const rulesOf = (report: RunReport) =>
+  report.adapters[0]?.findings.map(({ path, rule }) => [rule, path]);
+
 export function runCli(
   args: string[],
   timeoutMs = 60_000,
@@ -62,6 +87,27 @@ export function runCli(
 
 /** Refuses every connection, so a run that gets past validation fails fast at ground truth. */
 export const UNREACHABLE_URL = 'http://127.0.0.1:1/mcp';
+
+/** Start the fixture over streamable HTTP with `env` and wait until it listens. The caller stops it. */
+export async function startHttpFixture(
+  env: Record<string, string> = {},
+): Promise<{ stop: () => void; url: string }> {
+  const port = await getFreePort();
+  const proc = spawnManaged(process.execPath, [FIXTURE_SERVER], {
+    env: { ...env, MCP_HTTP_PORT: String(port), MCP_TRANSPORT_TYPE: 'http' },
+  });
+  const failure = await waitForReady({
+    failFast: () => (proc.hasExited() ? `fixture server exited — ${proc.stderrTail()}` : null),
+    intervalMs: 50,
+    probe: () => Promise.resolve(proc.stderrTail().includes('streamable-http on')),
+    timeoutMs: TIMEOUT_MS,
+  });
+  if (failure !== null) {
+    proc.kill();
+    throw new Error(failure);
+  }
+  return { stop: () => proc.kill(), url: `http://127.0.0.1:${port}/mcp` };
+}
 
 /** One line a fixture started with `MCP_FIXTURE_PROBE_PATH` records per start. */
 interface LaunchProbe {

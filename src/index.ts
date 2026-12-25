@@ -10,8 +10,13 @@ export {
   surfaceFromClaudeCodeBody,
 } from './adapters/claude-code.js';
 export { codexToolRenames, surfaceFromCodexBody } from './adapters/codex.js';
+export { copilotToolRenames, surfaceFromCopilotBody } from './adapters/copilot.js';
+export { crushToolRenames, surfaceFromCrushBody } from './adapters/crush.js';
+export { geminiToolRenames, surfaceFromGeminiBody } from './adapters/gemini.js';
+export { gooseToolRenames, surfaceFromGooseBody } from './adapters/goose.js';
 export { ADAPTERS, DEFAULT_ADAPTERS, isAdapterName } from './adapters/index.js';
 export { surfaceFromOpenApiDoc } from './adapters/mcpo.js';
+export { opencodeToolRenames, surfaceFromOpencodeBody } from './adapters/opencode.js';
 export {
   BaselineValidationError,
   baselineEntryFromFinding,

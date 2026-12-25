@@ -296,9 +296,40 @@ describe('inspector', () => {
       'Authorization: Bearer dummy',
       '--header',
       'X-Tenant: fixture',
+      '--connect-timeout',
+      '0',
       '--method',
       'tools/list',
     ]);
+  });
+
+  test('a 2.x inspector is told not to stop connecting before --timeout does', async () => {
+    for (const pins of [{}, { inspector: '2.0.0' }, { inspector: '2.20.0' }]) {
+      const calls: string[][] = [];
+      const lookup = pins.inspector === undefined ? [{ stdout: '2.20.0\n' }] : [];
+      await inspectorAdapter.run(
+        context(recordingExec(calls, ...lookup, ...LIST_AND_CALL), { canary: CANARY, pins }),
+      );
+      const runs = calls.slice(lookup.length);
+      expect(runs).toHaveLength(2);
+      for (const args of runs) {
+        expect(args.slice(args.indexOf('--connect-timeout'), args.indexOf('--method'))).toEqual([
+          '--connect-timeout',
+          '0',
+        ]);
+      }
+    }
+  });
+
+  test('a pinned pre-2.0.0 inspector never sees --connect-timeout, which it does not know', async () => {
+    for (const inspector of ['0.16.5', '1.0.9']) {
+      const calls: string[][] = [];
+      await inspectorAdapter.run(
+        context(recordingExec(calls, ...LIST_AND_CALL), { canary: CANARY, pins: { inspector } }),
+      );
+      expect(calls).toHaveLength(2);
+      expect(calls.flat()).not.toContain('--connect-timeout');
+    }
   });
 
   test('unpinned: latest resolves once and both invocations spawn exactly that release', async () => {
@@ -360,12 +391,14 @@ describe('inspector', () => {
     const spec = '@modelcontextprotocol/inspector@2.1.0';
     const launcher = [LAUNCHER_TARGET.command, ...LAUNCHER_TARGET.args];
     expect(calls).toEqual([
-      ['-y', spec, '--cli', ...launcher, '--method', 'tools/list'],
+      ['-y', spec, '--cli', ...launcher, '--connect-timeout', '0', '--method', 'tools/list'],
       [
         '-y',
         spec,
         '--cli',
         ...launcher,
+        '--connect-timeout',
+        '0',
         '--method',
         'tools/call',
         '--tool-name',

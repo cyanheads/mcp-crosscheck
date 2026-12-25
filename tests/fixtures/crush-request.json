@@ -1,0 +1,246 @@
+{
+  "tools": [
+    {
+      "function": {
+        "name": "glob",
+        "strict": false,
+        "description": "Find files by name/pattern (glob syntax), sorted by modification time; max 100 results; skips hidden files. Use grep to search file contents.\n",
+        "parameters": {
+          "properties": {
+            "path": {
+              "description": "Defaults to the project directory",
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pattern"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "name": "mcp__target__branch_only_fields",
+        "strict": false,
+        "description": "Declare every field inside an anyOf branch, with no root properties at all — the shape that renders as an empty request body in converters that read properties/required only.",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "name": "mcp__target__echo_message",
+        "strict": false,
+        "description": "Echo a message back as JSON. The canary tool: the handler returns the arguments it received, so a round-trip proves argument fidelity.",
+        "parameters": {
+          "properties": {
+            "message": {
+              "description": "The message to echo back.",
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "mode": {
+              "description": "How to render the echoed message.",
+              "enum": [
+                "standard",
+                "uppercase"
+              ],
+              "type": "string"
+            },
+            "repeat": {
+              "description": "How many times to repeat the message.",
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "name": "mcp__target__nested_config",
+        "strict": false,
+        "description": "Nest an object property two levels deep, with bounded scalars and an array. The only tool that advertises an outputSchema, itself nested: an array of objects and a sub-object, the shape converters turn into linked response models.",
+        "parameters": {
+          "properties": {
+            "config": {
+              "description": "Connection configuration.",
+              "properties": {
+                "retries": {
+                  "description": "How many times to retry a failed request.",
+                  "maximum": 10,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "tags": {
+                  "description": "Free-form labels attached to the connection.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 5,
+                  "type": "array"
+                },
+                "transport": {
+                  "description": "Transport tuning.",
+                  "properties": {
+                    "keepAlive": {
+                      "description": "Hold the connection open.",
+                      "type": "boolean"
+                    },
+                    "timeoutMs": {
+                      "description": "Per-request timeout.",
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "timeoutMs"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "retries"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "config"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "name": "mcp__target__no_args",
+        "strict": false,
+        "description": "Take no arguments at all — the zero-argument shape empty-request-body must not flag.",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "name": "mcp__target__typed_edges",
+        "strict": false,
+        "description": "Carry the type-inference edges: an enum with no type, a const, and a type array.",
+        "parameters": {
+          "properties": {
+            "kind": {
+              "description": "Enum with no declared type.",
+              "enum": [
+                "alpha",
+                "beta"
+              ]
+            },
+            "nullable_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A note, or null."
+            },
+            "version": {
+              "const": 2,
+              "description": "Fixed protocol version."
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "name": "mcp__target__union_modes",
+        "strict": false,
+        "description": "Accept either mode A or mode B, expressed as a root anyOf over required.",
+        "parameters": {
+          "properties": {
+            "a": {
+              "description": "Mode A payload.",
+              "type": "string"
+            },
+            "b": {
+              "description": "Mode B payload.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "name": "todos",
+        "strict": false,
+        "description": "Manage a structured task list for multi-step work; each task has pending/in_progress/completed state. Keep exactly one task in_progress at a time. Skip for simple or single-step tasks.",
+        "parameters": {
+          "properties": {
+            "todos": {
+              "description": "The full updated list",
+              "items": {
+                "properties": {
+                  "active_form": {
+                    "description": "Present continuous, e.g. \"Running tests\"",
+                    "type": "string"
+                  },
+                  "content": {
+                    "description": "Imperative, e.g. \"Run tests\"",
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "pending, in_progress, or completed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "content",
+                  "status",
+                  "active_form"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "todos"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}

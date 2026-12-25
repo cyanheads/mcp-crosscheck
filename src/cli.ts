@@ -11,7 +11,13 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
 
-import { DEFAULT_ADAPTERS, isAdapterName } from './adapters/index.js';
+import {
+  ADAPTER_NAMES,
+  CAPTURE_ARTIFACTS,
+  DEFAULT_ADAPTERS,
+  isAdapterName,
+  unknownAdapterMessage,
+} from './adapters/index.js';
 import { parseHttpHeaders } from './cli-args.js';
 import { createRedactor } from './redact.js';
 import { renderHumanReport, toJsonError, toJsonReport } from './report.js';
@@ -24,6 +30,22 @@ import {
 import type { AdapterName, CanarySpec, RunReport, TargetSpec } from './types.js';
 import { VERSION } from './version.js';
 
+/** Where the help's descriptions start, and the column they wrap before. */
+const HELP_COLUMN = 23;
+const HELP_WIDTH = 88;
+
+/** `lead` and a comma-separated list of `items`, wrapped in the help's description column. */
+function helpList(lead: string, items: readonly string[]): string {
+  const lines = [lead];
+  for (const [index, item] of items.entries()) {
+    const word = `${item}${index === items.length - 1 ? '.' : ','}`;
+    const line = `${lines.at(-1)} ${word}`;
+    if (HELP_COLUMN + line.length <= HELP_WIDTH) lines[lines.length - 1] = line;
+    else lines.push(word);
+  }
+  return lines.join(`\n${' '.repeat(HELP_COLUMN)}`);
+}
+
 const USAGE = `mcp-crosscheck v${VERSION}
 Run real MCP clients against your built server and verify the tool surface
 they actually render. No model inference or non-loopback provider traffic.
@@ -33,8 +55,8 @@ Usage:
   mcp-crosscheck --http <url> [flags]               running streamable-http server
 
 Flags:
-  --adapters <a,b,c>   Adapters: inspector, mcpo, codex, claude-code.
-                       Default: inspector,mcpo. Agent CLI captures are opt-in and use
+  --adapters <a,b,c>   ${helpList('Adapters:', ADAPTER_NAMES)}
+                       Default: ${DEFAULT_ADAPTERS.join(',')}. Agent CLI captures are opt-in and use
                        local intercepts without login or non-loopback API traffic.
   --canary '<tool>={json}'
                        Safe tool to round-trip through each adapter with exactly these
@@ -44,12 +66,11 @@ Flags:
   --header <Name: value>
                        HTTP request header for the target (repeatable; HTTP only).
   --pin <name=version> Pin an adapter version (repeatable), e.g. --pin mcpo=0.0.20.
-                       claude-code requires the installed version to match its pin.
+                       A client run as installed, such as claude-code, must match its pin.
   --mcpo-with <spec>   Extra uvx --with dependency constraint for mcpo (repeatable).
                        mcpo 0.0.20 and older also run with mcp<2 and fastapi<0.145;
                        an entry naming either package replaces that default.
-  --artifacts <dir>    Save the report and raw captures: report.json, ground-truth.json,
-                       mcpo.openapi.json, codex.request.json, claude-code.request.json.
+  --artifacts <dir>    ${helpList('Save the report and raw captures:', ['report.json', 'ground-truth.json', ...CAPTURE_ARTIFACTS])}
   --timeout <seconds>  Per-stage timeout, 0.001 to ${MAX_TIMEOUT_MS / 1000}. Default: 120.
   --baseline <file>    Acknowledge matching reviewed rendering drift (read-only).
   --update-baseline    Replace selected successful adapter entries after the run.
@@ -148,9 +169,7 @@ function parseAdapters(raw: string): AdapterName[] {
   }
   return names.map((name) => {
     if (!isAdapterName(name)) {
-      throw new CrosscheckUsageError(
-        `unknown adapter "${name}" — known adapters: inspector, mcpo, codex, claude-code`,
-      );
+      throw new CrosscheckUsageError(unknownAdapterMessage(name));
     }
     return name;
   });

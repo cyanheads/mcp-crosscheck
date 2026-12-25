@@ -25,6 +25,9 @@ function cpuPerCall(call: (input: string) => unknown, input: string, batch: numb
  * next size runs, so a quadratic fails at the 20k step within seconds: under
  * 3× the size ratio at every step, which also holds the 64× span under 192
  * (a quadratic reaches 4,096), and under one CPU second for the largest call.
+ *
+ * The calling test takes a timeout of 0. Bun cannot interrupt synchronous work,
+ * so its own limit would only fail the test on a busy machine.
  */
 export function expectLinearCpuTime(
   shape: (size: number) => string,

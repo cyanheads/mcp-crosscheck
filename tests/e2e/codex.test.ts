@@ -9,21 +9,25 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCrosscheck } from '../../src/run.js';
 import type { RunReport, TargetSpec } from '../../src/types.js';
-import { type Exec, spawnManaged } from '../../src/util/exec.js';
-import { getFreePort, waitForReady } from '../../src/util/net.js';
+import type { Exec } from '../../src/util/exec.js';
 import { fakeCodexClient } from '../helpers/fake-clients.js';
-import { codexExec, managed } from '../helpers/fake-exec.js';
+import { managed, npxExec } from '../helpers/fake-exec.js';
 import {
   canonicalEnvNames,
   FIXTURE_SERVER,
+  FIXTURE_TARGET,
+  fixtureAdvertising,
   launchProbes,
+  minimal,
   REPO_ROOT,
   runCli,
+  startHttpFixture,
   TIMEOUT_MS,
 } from './harness.js';
 
@@ -37,18 +41,6 @@ const BUILT_INS = [
 const NO_MCP_TOOLS =
   'model request captured but it carried no MCP tools — the server may have failed to start under codex';
 
-/** The fixture, advertising `tools` in place of its own. */
-function fixtureAdvertising(tools: unknown[]): TargetSpec {
-  return {
-    args: [FIXTURE_SERVER],
-    command: process.execPath,
-    env: { MCP_FIXTURE_TOOLS: JSON.stringify(tools) },
-    kind: 'stdio',
-  };
-}
-
-/** A minimal advertised tool. */
-const minimal = (name: string) => ({ inputSchema: { type: 'object' }, name });
 /** Codex's namespace wrapper holding minimal tools under `names`. */
 const namespaced = (names: string[]) => ({
   name: 'mcp__target',
@@ -71,7 +63,7 @@ if (!CODEX_LANE) console.error('[e2e] codex lane skipped — set CROSSCHECK_E2E_
 describe('codex orchestration', () => {
   test('a capture with no MCP tools passes against a server that advertises none', async () => {
     const fake = fakeCodexClient([{ tools: BUILT_INS }]);
-    const report = await runCodex(fixtureAdvertising([]), codexExec(fake.spawn));
+    const report = await runCodex(fixtureAdvertising([]), npxExec(fake.spawn));
     const [codex] = report.adapters;
     expect([report.pass, report.failCount, report.groundTruth.toolCount]).toEqual([true, 0, 0]);
     expect([codex?.status, codex?.statusDetail, codex?.toolCount, codex?.findings]).toEqual([
@@ -89,10 +81,7 @@ describe('codex orchestration', () => {
 
   test('the same capture against a server that advertises tools is a handshake-failure', async () => {
     const fake = fakeCodexClient([{ tools: BUILT_INS }]);
-    const report = await runCodex(
-      { args: [FIXTURE_SERVER], command: process.execPath, env: {}, kind: 'stdio' },
-      codexExec(fake.spawn),
-    );
+    const report = await runCodex(FIXTURE_TARGET, npxExec(fake.spawn));
     const [codex] = report.adapters;
     expect(report.pass).toBe(false);
     expect([codex?.status, codex?.statusDetail, codex?.toolCount, codex?.canary]).toEqual([
@@ -115,7 +104,7 @@ describe('codex orchestration', () => {
   test('a client that exits, or never sends a request, keeps its classification against a server with no tools', async () => {
     const exited = await runCodex(
       fixtureAdvertising([]),
-      codexExec(() => managed({ exited: true, stderr: 'codex: unsupported platform' })),
+      npxExec(() => managed({ exited: true, stderr: 'codex: unsupported platform' })),
     );
     expect([exited.adapters[0]?.status, exited.adapters[0]?.toolCount, exited.pass]).toEqual([
       'adapter-broken',
@@ -124,13 +113,66 @@ describe('codex orchestration', () => {
     ]);
     const silent = await runCodex(
       fixtureAdvertising([]),
-      codexExec(() => managed({})),
+      npxExec(() => managed({})),
       2_000,
     );
     expect([silent.adapters[0]?.status, silent.adapters[0]?.statusDetail, silent.pass]).toEqual([
       'handshake-failure',
-      'no model request captured within 2000ms',
+      'no tools-bearing model request captured within 2000ms',
       false,
+    ]);
+  });
+
+  test('the fence ends at the client: the stdio target it starts has the environment ground truth gave it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'crosscheck-codex-fence-'));
+    const probePath = join(dir, 'probe.jsonl');
+    const env = { MCP_FIXTURE_PROBE_PATH: probePath, 'MY.VAR': '1' };
+    try {
+      const fake = fakeCodexClient([{ tools: BUILT_INS }]);
+      const exec = npxExec((command, args, options) => {
+        // Start the configured server as Codex does: its command line, with this client's environment.
+        const config = readFileSync(join(options.env?.CODEX_HOME ?? '', 'config.toml'), 'utf8');
+        const { mcp_servers } = Bun.TOML.parse(config) as {
+          mcp_servers: { target: { args: string[]; command: string } };
+        };
+        const { target } = mcp_servers;
+        const started = Bun.spawnSync([target.command, ...target.args], {
+          ...(options.env === undefined ? {} : { env: options.env }),
+          stdin: 'ignore',
+          timeout: TIMEOUT_MS,
+        });
+        expect(started.exitCode).toBe(0);
+        return fake.spawn(command, args, options);
+      });
+      await runCodex({ ...FIXTURE_TARGET, env }, exec);
+      expect(fake.options().env?.HTTPS_PROXY).toBe(`http://127.0.0.1:${fake.port()}`);
+      const expected = {
+        argv: [],
+        cwd: process.cwd(),
+        envNames: canonicalEnvNames(env),
+        home: process.env.HOME ?? null,
+      };
+      // Ground truth's start, then the one under the fenced client.
+      expect(await launchProbes(probePath)).toEqual([expected, expected]);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+
+  test('a required server that failed is one handshake-failure finding with the reason codex gave, even when no tools are advertised', async () => {
+    const reason =
+      'required MCP servers failed to initialize: target: handshaking with MCP server failed: connection closed: initialize response';
+    const report = await runCodex(
+      fixtureAdvertising([]),
+      npxExec(() => managed({ exited: true, stderr: `ERROR codex_core::session: ${reason}` })),
+    );
+    const [codex] = report.adapters;
+    expect([codex?.status, report.pass]).toEqual(['handshake-failure', false]);
+    expect(codex?.findings.map((finding) => [finding.rule, finding.detail])).toEqual([
+      [
+        'handshake-failure',
+        `client could not complete the MCP handshake — codex exited because it could not connect to the server — ${reason}`,
+      ],
     ]);
   });
 
@@ -150,7 +192,7 @@ describe('codex orchestration', () => {
         ],
       },
     ]);
-    const report = await runCodex(fixtureAdvertising(advertised), codexExec(fake.spawn));
+    const report = await runCodex(fixtureAdvertising(advertised), npxExec(fake.spawn));
     const [codex] = report.adapters;
     expect([report.pass, codex?.status, codex?.toolCount]).toEqual([true, 'ok', 4]);
     expect(codex?.findings).toEqual([
@@ -182,10 +224,7 @@ describe('codex orchestration', () => {
 
   test('a rendered name the model expects but the capture lacks is tool-missing, naming the expected name', async () => {
     const fake = fakeCodexClient([{ tools: [...BUILT_INS, namespaced(['files.read'])] }]);
-    const report = await runCodex(
-      fixtureAdvertising([minimal('files.read')]),
-      codexExec(fake.spawn),
-    );
+    const report = await runCodex(fixtureAdvertising([minimal('files.read')]), npxExec(fake.spawn));
     expect(report.adapters[0]?.findings).toEqual([
       expect.objectContaining({
         detail:
@@ -347,25 +386,13 @@ describe.skipIf(!CODEX_LANE)('codex lane', () => {
   test('captures a protected streamable-http target with environment-backed headers', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'crosscheck-codex-http-'));
     const recordPath = join(dir, 'requests.jsonl');
-    const port = await getFreePort();
     const secret = 'codex-http-dummy';
-    const proc = spawnManaged(process.execPath, [FIXTURE_SERVER], {
-      env: {
-        MCP_HTTP_PORT: String(port),
-        MCP_HTTP_RECORD_PATH: recordPath,
-        MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
-        MCP_REQUIRED_HEADER_VALUE: secret,
-        MCP_TRANSPORT_TYPE: 'http',
-      },
+    const fixture = await startHttpFixture({
+      MCP_HTTP_RECORD_PATH: recordPath,
+      MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
+      MCP_REQUIRED_HEADER_VALUE: secret,
     });
     try {
-      const failure = await waitForReady({
-        failFast: () => (proc.hasExited() ? `fixture server exited — ${proc.stderrTail()}` : null),
-        intervalMs: 50,
-        probe: () => Promise.resolve(proc.stderrTail().includes('streamable-http on')),
-        timeoutMs: TIMEOUT_MS,
-      });
-      if (failure !== null) throw new Error(failure);
       const result = await runCli(
         [
           '--adapters',
@@ -378,7 +405,7 @@ describe.skipIf(!CODEX_LANE)('codex lane', () => {
           dir,
           '--json',
           '--http',
-          `http://127.0.0.1:${port}/mcp`,
+          fixture.url,
         ],
         540_000,
       );
@@ -394,7 +421,7 @@ describe.skipIf(!CODEX_LANE)('codex lane', () => {
       expect(await readFile(join(dir, 'report.json'), 'utf8')).not.toContain(secret);
       expect(await readFile(join(dir, 'codex.request.json'), 'utf8')).not.toContain(secret);
     } finally {
-      proc.kill();
+      fixture.stop();
       await rm(dir, { force: true, recursive: true });
     }
   }, 600_000);

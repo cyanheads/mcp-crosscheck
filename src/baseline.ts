@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { isAdapterName } from './adapters/index.js';
 import { REDACTED } from './redact.js';
 import { CONSTRAINT_KEYWORDS, isRecord } from './schema.js';
 import type {
@@ -18,10 +19,16 @@ import type {
   FindingEvidence,
   GroundTruthRuleId,
   RuntimeRuleId,
+  ToolRenameChange,
 } from './types.js';
 import { canonicalize, canonicalJson } from './util/canonical-json.js';
 
-const ADAPTERS = new Set<AdapterName>(['claude-code', 'codex', 'inspector', 'mcpo']);
+/** Keyed by the union, so a new change does not compile until it is listed here. */
+const TOOL_RENAME_CHANGES: Record<ToolRenameChange, true> = {
+  hashed: true,
+  sanitized: true,
+  shortened: true,
+};
 
 /**
  * Rules describing a failed run rather than a rendered surface — never
@@ -198,7 +205,8 @@ function parseEvidence(value: unknown): BaselineEvidence {
     case 'tool-renamed':
       if (
         hasExactKeys(value, ['change', 'kind']) &&
-        (value.change === 'hashed' || value.change === 'sanitized')
+        typeof value.change === 'string' &&
+        Object.hasOwn(TOOL_RENAME_CHANGES, value.change)
       ) {
         return value as BaselineEvidence;
       }
@@ -281,7 +289,7 @@ function parseEntry(value: unknown): BaselineEntry {
       'each baseline entry must contain adapter, rule, path, evidence',
     );
   }
-  if (typeof value.adapter !== 'string' || !ADAPTERS.has(value.adapter as AdapterName)) {
+  if (typeof value.adapter !== 'string' || !isAdapterName(value.adapter)) {
     throw new BaselineValidationError(`unknown baseline adapter "${String(value.adapter)}"`);
   }
   if (

@@ -1,0 +1,242 @@
+{
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "google_web_search",
+          "description": "Performs a grounded Google Search to find information across the internet. Returns a synthesized answer with citations (e.g., [1]) and source URIs. Best for finding up-to-date documentation, troubleshooting obscure errors, or broad research. Use this when you don't have a specific URL. If a search result requires deeper analysis, follow up by using 'web_fetch' on the provided URI.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "The search query. Supports natural language questions (e.g., 'Latest breaking changes in React 19') or specific technical queries."
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "enter_plan_mode",
+          "description": "Switch to Plan Mode to safely research, design, and plan complex changes using read-only tools.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "description": "Short reason explaining why you are entering plan mode."
+              }
+            }
+          }
+        },
+        {
+          "name": "mcp_target_echo_message",
+          "description": "Echo a message back as JSON. The canary tool: the handler returns the arguments it received, so a round-trip proves argument fidelity.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "description": "The message to echo back.",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "mode": {
+                "description": "How to render the echoed message.",
+                "enum": [
+                  "standard",
+                  "uppercase"
+                ],
+                "type": "string"
+              },
+              "repeat": {
+                "description": "How many times to repeat the message.",
+                "maximum": 5,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "wait_for_previous": {
+                "type": "boolean",
+                "description": "Set to true to wait for all previously requested tools in this turn to complete before starting. Set to false (or omit) to run in parallel. Use true when this tool depends on the output of previous tools."
+              }
+            },
+            "required": [
+              "message"
+            ]
+          }
+        },
+        {
+          "name": "mcp_target_union_modes",
+          "description": "Accept either mode A or mode B, expressed as a root anyOf over required.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "a": {
+                "description": "Mode A payload.",
+                "type": "string"
+              },
+              "b": {
+                "description": "Mode B payload.",
+                "type": "string"
+              },
+              "wait_for_previous": {
+                "type": "boolean",
+                "description": "Set to true to wait for all previously requested tools in this turn to complete before starting. Set to false (or omit) to run in parallel. Use true when this tool depends on the output of previous tools."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "a"
+                ]
+              },
+              {
+                "required": [
+                  "b"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "mcp_target_branch_only_fields",
+          "description": "Declare every field inside an anyOf branch, with no root properties at all — the shape that renders as an empty request body in converters that read properties/required only.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "anyOf": [
+              {
+                "properties": {
+                  "by_id": {
+                    "description": "Look up by identifier.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by_id"
+                ]
+              },
+              {
+                "properties": {
+                  "by_name": {
+                    "description": "Look up by name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by_name"
+                ]
+              }
+            ],
+            "properties": {
+              "wait_for_previous": {
+                "type": "boolean",
+                "description": "Set to true to wait for all previously requested tools in this turn to complete before starting. Set to false (or omit) to run in parallel. Use true when this tool depends on the output of previous tools."
+              }
+            }
+          }
+        },
+        {
+          "name": "mcp_target_nested_config",
+          "description": "Nest an object property two levels deep, with bounded scalars and an array. The only tool that advertises an outputSchema, itself nested: an array of objects and a sub-object, the shape converters turn into linked response models.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "config": {
+                "description": "Connection configuration.",
+                "properties": {
+                  "retries": {
+                    "description": "How many times to retry a failed request.",
+                    "maximum": 10,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tags": {
+                    "description": "Free-form labels attached to the connection.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 5,
+                    "type": "array"
+                  },
+                  "transport": {
+                    "description": "Transport tuning.",
+                    "properties": {
+                      "keepAlive": {
+                        "description": "Hold the connection open.",
+                        "type": "boolean"
+                      },
+                      "timeoutMs": {
+                        "description": "Per-request timeout.",
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "timeoutMs"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "retries"
+                ],
+                "type": "object"
+              },
+              "wait_for_previous": {
+                "type": "boolean",
+                "description": "Set to true to wait for all previously requested tools in this turn to complete before starting. Set to false (or omit) to run in parallel. Use true when this tool depends on the output of previous tools."
+              }
+            },
+            "required": [
+              "config"
+            ]
+          }
+        },
+        {
+          "name": "mcp_target_typed_edges",
+          "description": "Carry the type-inference edges: an enum with no type, a const, and a type array.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "description": "Enum with no declared type.",
+                "enum": [
+                  "alpha",
+                  "beta"
+                ]
+              },
+              "nullable_note": {
+                "description": "A note, or null.",
+                "type": "string",
+                "nullable": true
+              },
+              "version": {
+                "const": 2,
+                "description": "Fixed protocol version."
+              },
+              "wait_for_previous": {
+                "type": "boolean",
+                "description": "Set to true to wait for all previously requested tools in this turn to complete before starting. Set to false (or omit) to run in parallel. Use true when this tool depends on the output of previous tools."
+              }
+            }
+          }
+        },
+        {
+          "name": "mcp_target_no_args",
+          "description": "Take no arguments at all — the zero-argument shape empty-request-body must not flag.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "wait_for_previous": {
+                "type": "boolean",
+                "description": "Set to true to wait for all previously requested tools in this turn to complete before starting. Set to false (or omit) to run in parallel. Use true when this tool depends on the output of previous tools."
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

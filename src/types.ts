@@ -172,9 +172,10 @@ export type GroundTruthRuleId = 'sdk-v1-rejected' | 'unsupported-dialect';
  * How a client rewrote a tool name. `sanitized`: characters the client does
  * not allow in a name were replaced or removed. `hashed`: the client added a
  * hash suffix, for a name that collides with another or would exceed its
- * length limit.
+ * length limit. `shortened`: the client cut a name to its length limit without
+ * a hash, whatever else it replaced.
  */
-export type ToolRenameChange = 'hashed' | 'sanitized';
+export type ToolRenameChange = 'hashed' | 'sanitized' | 'shortened';
 
 /** Stable machine facts carried by a finding; human `detail` is never an identity source. */
 export type FindingEvidence =
@@ -246,8 +247,21 @@ export interface CanaryOutcome {
   ok: boolean | null;
 }
 
-/** Adapter identifiers. Capture-only agent CLIs are opt-in. */
-export type AdapterName = 'claude-code' | 'codex' | 'inspector' | 'mcpo';
+/**
+ * Adapter identifiers. Capture-only agent CLIs are opt-in. The registry
+ * (`ADAPTERS` in `src/adapters/index.ts`) is keyed by this union, and every
+ * list of adapters is read from the registry.
+ */
+export type AdapterName =
+  | 'claude-code'
+  | 'codex'
+  | 'copilot'
+  | 'crush'
+  | 'gemini'
+  | 'goose'
+  | 'inspector'
+  | 'mcpo'
+  | 'opencode';
 
 /** Everything an adapter needs to run hermetically. */
 export interface AdapterContext {
@@ -329,6 +343,8 @@ export type ToolRenameMap = ReadonlyMap<string, ToolRename>;
 
 /** A runnable client adapter. */
 export interface Adapter {
+  /** The file the adapter's raw capture is saved as in the artifacts directory; omitted when it saves none. */
+  artifact?: string;
   name: AdapterName;
   /** True when the adapter only runs if explicitly selected. */
   optIn: boolean;

@@ -1,0 +1,253 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "glob",
+        "description": "- Fast file pattern matching tool that works with any codebase size\n- Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\"\n- Returns matching file paths\n- Use this tool when you need to find files by name patterns\n- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead\n- You have the capability to call multiple tools in a single response. It is always better to speculatively perform multiple searches as a batch that are potentially useful.\n",
+        "parameters": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "description": "The glob pattern to match files against"
+            },
+            "path": {
+              "type": "string",
+              "description": "The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter \"undefined\" or \"null\" - simply omit it for the default behavior. Must be a valid directory path if provided."
+            }
+          },
+          "required": [
+            "pattern"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "skill",
+        "description": "Load a specialized skill when the task at hand matches one of the skills listed in the system prompt.\n\nUse this tool to inject the skill's instructions and resources into current conversation. The output may contain detailed workflow guidance as well as references to scripts, files, etc in the same directory as the skill.\n\nThe skill name must match one of the skills listed in your system prompt.\n",
+        "parameters": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "The name of the skill from available_skills"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "target_branch_only_fields",
+        "description": "Declare every field inside an anyOf branch, with no root properties at all — the shape that renders as an empty request body in converters that read properties/required only.",
+        "parameters": {
+          "type": "object",
+          "anyOf": [
+            {
+              "properties": {
+                "by_id": {
+                  "description": "Look up by identifier.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "by_id"
+              ]
+            },
+            {
+              "properties": {
+                "by_name": {
+                  "description": "Look up by name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "by_name"
+              ]
+            }
+          ],
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "target_echo_message",
+        "description": "Echo a message back as JSON. The canary tool: the handler returns the arguments it received, so a round-trip proves argument fidelity.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "The message to echo back.",
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "mode": {
+              "description": "How to render the echoed message.",
+              "enum": [
+                "standard",
+                "uppercase"
+              ],
+              "type": "string"
+            },
+            "repeat": {
+              "description": "How many times to repeat the message.",
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "target_nested_config",
+        "description": "Nest an object property two levels deep, with bounded scalars and an array. The only tool that advertises an outputSchema, itself nested: an array of objects and a sub-object, the shape converters turn into linked response models.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "config": {
+              "description": "Connection configuration.",
+              "properties": {
+                "retries": {
+                  "description": "How many times to retry a failed request.",
+                  "maximum": 10,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "tags": {
+                  "description": "Free-form labels attached to the connection.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 5,
+                  "type": "array"
+                },
+                "transport": {
+                  "description": "Transport tuning.",
+                  "properties": {
+                    "keepAlive": {
+                      "description": "Hold the connection open.",
+                      "type": "boolean"
+                    },
+                    "timeoutMs": {
+                      "description": "Per-request timeout.",
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "timeoutMs"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "retries"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "config"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "target_no_args",
+        "description": "Take no arguments at all — the zero-argument shape empty-request-body must not flag.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "target_typed_edges",
+        "description": "Carry the type-inference edges: an enum with no type, a const, and a type array.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "description": "Enum with no declared type.",
+              "enum": [
+                "alpha",
+                "beta"
+              ]
+            },
+            "nullable_note": {
+              "description": "A note, or null.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "const": 2,
+              "description": "Fixed protocol version."
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "target_union_modes",
+        "description": "Accept either mode A or mode B, expressed as a root anyOf over required.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "description": "Mode A payload.",
+              "type": "string"
+            },
+            "b": {
+              "description": "Mode B payload.",
+              "type": "string"
+            }
+          },
+          "anyOf": [
+            {
+              "required": [
+                "a"
+              ]
+            },
+            {
+              "required": [
+                "b"
+              ]
+            }
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}

@@ -1,8 +1,9 @@
 /**
  * @file tests/helpers/fake-clients.ts
- * Fake Codex and Claude Code clients for the capture-only adapters: once
- * spawned, each talks to the adapter's real loopback intercept, so only the
- * child process is faked.
+ * Fake clients for the capture-only adapters: once spawned, each talks to the
+ * adapter's real loopback intercept, so only the child process is faked.
+ * `fakeCaptureClient` is the general one; a client's own fake says where that
+ * client finds the intercept and what it sends there.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +21,7 @@ export interface InterceptReply {
 export interface FakeClient {
   args: () => string[];
   command: () => string;
-  /** The client configuration the adapter wrote: Codex's config.toml or Claude Code's MCP JSON. */
+  /** The client configuration the adapter wrote, as `locate` read it. */
   config: () => string;
   killed: () => number;
   options: () => SpawnOptions;
@@ -32,10 +33,13 @@ export interface FakeClient {
 
 /**
  * A fake client that, once spawned, sends each request in order to the
- * intercept `locate` finds in its spawn arguments, awaiting each reply. Teardown
- * can cut the request that triggered it; that rejection is swallowed.
+ * intercept, awaiting each reply. `locate` reads the client's configuration and
+ * the intercept's origin from wherever the real client is told them, its
+ * arguments, its environment, or a file those name, so a run only captures
+ * anything when the adapter configured its client. Teardown can cut the request
+ * that triggered it; that rejection is swallowed.
  */
-function interceptClient(
+export function fakeCaptureClient(
   locate: (args: string[], opts: SpawnOptions) => { config: string; origin: string },
   requests: (origin: string) => [string, RequestInit][],
   onSpawn?: () => void,
@@ -82,8 +86,8 @@ function interceptClient(
   };
 }
 
-/** A JSON POST of `body`, as both clients send their model requests. */
-function jsonPost(body: unknown): RequestInit {
+/** A JSON POST of `body`, as every client sends its model requests. */
+export function jsonPost(body: unknown): RequestInit {
   return {
     body: JSON.stringify(body),
     headers: { 'content-type': 'application/json' },
@@ -93,7 +97,7 @@ function jsonPost(body: unknown): RequestInit {
 
 /** Fake `codex exec`: reads the intercept out of the config.toml in CODEX_HOME and posts each body. */
 export function fakeCodexClient(bodies: unknown[], onSpawn?: () => void): FakeClient {
-  return interceptClient(
+  return fakeCaptureClient(
     (_args, opts) => {
       const config = readFileSync(join(opts.env?.CODEX_HOME ?? '', 'config.toml'), 'utf8');
       const port = /base_url = "http:\/\/127\.0\.0\.1:(\d+)\/v1"/.exec(config)?.[1];
@@ -106,7 +110,7 @@ export function fakeCodexClient(bodies: unknown[], onSpawn?: () => void): FakeCl
 
 /** Fake installed `claude`: performs its observed HEAD probe, then posts each body. */
 export function fakeClaudeCodeClient(bodies: unknown[], onSpawn?: () => void): FakeClient {
-  return interceptClient(
+  return fakeCaptureClient(
     (args, opts) => ({
       config: readFileSync(args[args.indexOf('--mcp-config') + 1] ?? '', 'utf8'),
       origin: opts.env?.ANTHROPIC_BASE_URL ?? '',

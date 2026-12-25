@@ -40,8 +40,7 @@ import type {
   RunReport,
   TargetSpec,
 } from '../../src/types.js';
-import { type Exec, spawnManaged } from '../../src/util/exec.js';
-import { getFreePort, waitForReady } from '../../src/util/net.js';
+import type { Exec } from '../../src/util/exec.js';
 import { VERSION } from '../../src/version.js';
 import { FIXTURE_TOOLS } from '../fixture-server/tools.js';
 import { FIXTURE_GROUND_TRUTH as EXPECTED_TOOLS } from '../helpers/captured-fixtures.js';
@@ -53,6 +52,7 @@ import {
   launchProbes,
   NESTED_CANARY,
   REPO_ROOT,
+  startHttpFixture,
   TIMEOUT_MS,
   UNREACHABLE_URL,
 } from './harness.js';
@@ -126,28 +126,12 @@ function numberedTools(count: number): string {
   );
 }
 
-/** Start the fixture over streamable HTTP with extra switches. */
-async function startHttpFixture(
-  env: Record<string, string>,
+/** The HTTP fixture as a target `runCrosscheck` and ground truth take. */
+async function httpFixtureTarget(
+  env: Record<string, string> = {},
 ): Promise<{ stop: () => void; target: Extract<TargetSpec, { kind: 'http' }> }> {
-  const port = await getFreePort();
-  const proc = spawnManaged(process.execPath, [FIXTURE_SERVER], {
-    env: { ...env, MCP_HTTP_PORT: String(port), MCP_TRANSPORT_TYPE: 'http' },
-  });
-  const failure = await waitForReady({
-    failFast: () => (proc.hasExited() ? `fixture server exited — ${proc.stderrTail()}` : null),
-    intervalMs: 50,
-    probe: () => Promise.resolve(proc.stderrTail().includes('streamable-http on')),
-    timeoutMs: TIMEOUT_MS,
-  });
-  if (failure !== null) {
-    proc.kill();
-    throw new Error(failure);
-  }
-  return {
-    stop: () => proc.kill(),
-    target: { kind: 'http', url: `http://127.0.0.1:${port}/mcp` },
-  };
+  const { stop, url } = await startHttpFixture(env);
+  return { stop, target: { kind: 'http', url } };
 }
 
 /** The JSON-RPC requests an HTTP fixture recorded, in arrival order. */
@@ -376,6 +360,8 @@ describe('hermetic core: target launch', () => {
       process.execPath,
       LAUNCHER,
       specPath,
+      '--connect-timeout',
+      '0',
       '--method',
       'tools/list',
     ]);
@@ -515,19 +501,7 @@ describe('hermetic core: streamable-http', () => {
   let stop: () => void;
 
   beforeAll(async () => {
-    const port = await getFreePort();
-    const proc = spawnManaged(process.execPath, [FIXTURE_SERVER], {
-      env: { MCP_HTTP_PORT: String(port), MCP_TRANSPORT_TYPE: 'http' },
-    });
-    stop = () => proc.kill();
-    const failure = await waitForReady({
-      failFast: () => (proc.hasExited() ? `fixture server exited — ${proc.stderrTail()}` : null),
-      intervalMs: 50,
-      probe: () => Promise.resolve(proc.stderrTail().includes('streamable-http on')),
-      timeoutMs: TIMEOUT_MS,
-    });
-    if (failure !== null) throw new Error(failure);
-    target = { kind: 'http', url: `http://127.0.0.1:${port}/mcp` };
+    ({ stop, target } = await httpFixtureTarget());
   });
 
   afterAll(() => stop());
@@ -635,30 +609,18 @@ describe('hermetic core: protected streamable-http', () => {
   test('carries the configured header through initialize, tools/list, tools/call, and DELETE', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'crosscheck-protected-http-'));
     const recordPath = join(dir, 'requests.jsonl');
-    const port = await getFreePort();
     const secret = 'fixture:secret';
-    const proc = spawnManaged(process.execPath, [FIXTURE_SERVER], {
-      env: {
-        MCP_HTTP_PORT: String(port),
-        MCP_HTTP_RECORD_PATH: recordPath,
-        MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
-        MCP_REQUIRED_HEADER_VALUE: secret,
-        MCP_TRANSPORT_TYPE: 'http',
-      },
+    const fixture = await startHttpFixture({
+      MCP_HTTP_RECORD_PATH: recordPath,
+      MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
+      MCP_REQUIRED_HEADER_VALUE: secret,
     });
     const target: Extract<TargetSpec, { kind: 'http' }> = {
       headers: { 'X-Fixture-Auth': `  ${secret}  `.trim() },
       kind: 'http',
-      url: `http://127.0.0.1:${port}/mcp`,
+      url: fixture.url,
     };
     try {
-      const failure = await waitForReady({
-        failFast: () => (proc.hasExited() ? `fixture server exited — ${proc.stderrTail()}` : null),
-        intervalMs: 50,
-        probe: () => Promise.resolve(proc.stderrTail().includes('streamable-http on')),
-        timeoutMs: TIMEOUT_MS,
-      });
-      if (failure !== null) throw new Error(failure);
       expect((await captureGroundTruth(target, TIMEOUT_MS)).tools).toHaveLength(6);
       expect(await runGroundTruthCanary(target, CANARY, TIMEOUT_MS)).toEqual({
         attempted: true,
@@ -684,44 +646,32 @@ describe('hermetic core: protected streamable-http', () => {
       expect(report.target).toEqual({ kind: 'http', url: target.url });
       expect(toJsonReport(report)).not.toContain(secret);
     } finally {
-      proc.kill();
+      fixture.stop();
       await rm(dir, { force: true, recursive: true });
     }
   });
 
   test('redacts a controlled rejected response from fatal diagnostics', async () => {
-    const port = await getFreePort();
     const secret = 'fixture-secret';
-    const proc = spawnManaged(process.execPath, [FIXTURE_SERVER], {
-      env: {
-        MCP_HTTP_PORT: String(port),
-        MCP_REJECT_HEADER: '1',
-        MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
-        MCP_REQUIRED_HEADER_VALUE: secret,
-        MCP_TRANSPORT_TYPE: 'http',
-      },
+    const fixture = await startHttpFixture({
+      MCP_REJECT_HEADER: '1',
+      MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
+      MCP_REQUIRED_HEADER_VALUE: secret,
     });
     try {
-      const failure = await waitForReady({
-        failFast: () => (proc.hasExited() ? `fixture server exited — ${proc.stderrTail()}` : null),
-        intervalMs: 50,
-        probe: () => Promise.resolve(proc.stderrTail().includes('streamable-http on')),
-        timeoutMs: TIMEOUT_MS,
-      });
-      if (failure !== null) throw new Error(failure);
       await expect(
         runCrosscheck({
           adapters: [],
           target: {
             headers: { 'X-Fixture-Auth': secret },
             kind: 'http',
-            url: `http://127.0.0.1:${port}/mcp`,
+            url: fixture.url,
           },
           timeoutMs: TIMEOUT_MS,
         }),
       ).rejects.not.toThrow(secret);
     } finally {
-      proc.kill();
+      fixture.stop();
     }
   });
 
@@ -749,7 +699,7 @@ describe('hermetic core: protected streamable-http', () => {
 
   test('a canary failure is redacted before it is excerpted', async () => {
     for (const { text, value } of ECHOED_HEADER_VALUES) {
-      const { stop, target } = await startHttpFixture({ MCP_FIXTURE_CALL_ERROR: text(value) });
+      const { stop, target } = await httpFixtureTarget({ MCP_FIXTURE_CALL_ERROR: text(value) });
       try {
         const protectedTarget = { ...target, headers: { 'X-Token': value } };
         const outcome = await runGroundTruthCanary(protectedTarget, CANARY, TIMEOUT_MS);
@@ -826,7 +776,7 @@ describe('hermetic core: tools/list pagination', () => {
   test('a cycling cursor stops the walk before any page is requested twice', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'crosscheck-cycle-'));
     const recordPath = join(dir, 'requests.jsonl');
-    const { stop, target } = await startHttpFixture({
+    const { stop, target } = await httpFixtureTarget({
       MCP_FIXTURE_CURSOR: 'cycle',
       MCP_FIXTURE_PAGE_SIZE: '1',
       MCP_HTTP_RECORD_PATH: recordPath,
@@ -950,7 +900,7 @@ describe('hermetic core: ground-truth canary', () => {
   test('the canary lists up to the page advertising its tool, then calls before requesting another', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'crosscheck-canary-walk-'));
     const recordPath = join(dir, 'requests.jsonl');
-    const { stop, target } = await startHttpFixture({
+    const { stop, target } = await httpFixtureTarget({
       MCP_FIXTURE_PAGE_SIZE: '1',
       MCP_HTTP_RECORD_PATH: recordPath,
     });
@@ -1144,8 +1094,28 @@ describe('hermetic core: orchestration', () => {
       const { error, logs } = await rejectionOf({ adapters: [name as AdapterName] });
       expect(error).toBeInstanceOf(CrosscheckUsageError);
       expect(String(error)).toContain(
-        `unknown adapter "${name}" — known adapters: inspector, mcpo, codex, claude-code`,
+        `unknown adapter "${name}" — known adapters: inspector, mcpo, codex, claude-code, gemini, opencode, crush, copilot, goose`,
       );
+      expect(logs).toEqual([]);
+    }
+  });
+
+  test('rejects a baseline path that is any file the run could write as an artifact', async () => {
+    const artifactsDir = join(tmpdir(), 'crosscheck-artifacts-never-created');
+    for (const name of [
+      'ground-truth.json',
+      'report.json',
+      'mcpo.openapi.json',
+      'codex.request.json',
+      'claude-code.request.json',
+      'goose.request.json',
+    ]) {
+      const { error, logs } = await rejectionOf({
+        artifactsDir,
+        baselinePath: join(artifactsDir, name),
+      });
+      expect(error).toBeInstanceOf(CrosscheckUsageError);
+      expect(String(error)).toContain(`must not alias the generated ${name} artifact`);
       expect(logs).toEqual([]);
     }
   });

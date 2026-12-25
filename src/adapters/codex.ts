@@ -1,108 +1,84 @@
 /**
  * @file src/adapters/codex.ts
- * Codex CLI adapter (opt-in), via provider intercept: run `codex exec` under a
- * throwaway CODEX_HOME whose model provider points at the loopback intercept
- * (src/adapters/model-intercept.ts). Codex's first Responses API request
- * carries its converted `tools` array — Codex's exact rendered view of the MCP
- * server — before any model reply matters. No login, nothing reaches OpenAI,
- * zero tokens. The moment a tools-bearing request is captured, the Codex
- * process is torn down.
- *
- * Every npx call in a run names one exact spec, so the release reported is the
- * release that ran: a `--version` prime installs it into the caller's npm
- * cache, and the launch reads that cache through `npm_config_cache` while its
- * `HOME` and `CODEX_HOME` stay throwaway.
+ * Codex CLI adapter (opt-in), over the shared capture flow
+ * (src/adapters/capture-adapter.ts): `codex exec` runs under a throwaway
+ * CODEX_HOME whose model provider is the loopback intercept, and its first
+ * Responses API request carries its converted `tools` array, Codex's exact
+ * rendered view of the MCP server.
  *
  * Codex ships no native introspection (`codex mcp` has list/get/add/remove
  * only), so the intercept is the read path; a future `codex mcp tools --json`
  * upstream would replace it.
  */
 import { createHash } from 'node:crypto';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { z } from 'zod';
-
-import { isRecord, renderedToolFromJsonSchema } from '../schema.js';
-import type {
-  Adapter,
-  AdapterContext,
-  AdapterRunResult,
-  AdapterTarget,
-  RenderedSurface,
-  RenderedTool,
-  TargetSpec,
-  ToolRename,
-  ToolRenameMap,
-} from '../types.js';
-import { excerpt, nodeExec } from '../util/exec.js';
-import { npmLatestVersion } from '../util/versions.js';
-import { interceptModelRequest } from './model-intercept.js';
-
-/** Config key for the target server inside the throwaway CODEX_HOME. */
-const SERVER_KEY = 'target';
-const PACKAGE = '@openai/codex';
-const VERSION_PATTERN = /\d+\.\d+\.\d+[^\s]*/;
-const NO_MCP_TOOLS =
-  'model request captured but it carried no MCP tools — the server may have failed to start under codex';
-
-const CodexTool = z.object({
-  description: z.string().optional(),
-  name: z.string(),
-  parameters: z.record(z.string(), z.unknown()).optional(),
-});
-
-const CodexRequestBody = z.object({
-  tools: z.array(z.unknown()).optional(),
-});
+import { isRecord } from '../schema.js';
+import type { Adapter, RenderedSurface, ToolRename, ToolRenameMap } from '../types.js';
+import { type CaptureSetup, captureAdapter, SERVER_KEY } from './capture-adapter.js';
+import {
+  bodyTools,
+  type CapturedTools,
+  capturedSurface,
+  readDeclaration,
+  readPrefixedTools,
+} from './captured-tools.js';
+import { npxPackage } from './client-source.js';
 
 /** JSON string escaping is valid TOML basic-string content for these values. */
 function tomlString(value: string): string {
   return JSON.stringify(value);
 }
 
-function buildConfigToml(target: AdapterTarget, port: number): string {
+function targetLines(target: CaptureSetup['target'], headers: CaptureSetup['headers']): string[] {
+  if (target.kind === 'stdio') {
+    // The launcher command line: the target's environment lives in its spec file, not here.
+    return [
+      `command = ${tomlString(target.command)}`,
+      `args = [${target.args.map(tomlString).join(', ')}]`,
+    ];
+  }
+  const entries = headers.map(
+    ({ name, variable }) => `${tomlString(name)} = ${tomlString(variable)}`,
+  );
+  return [
+    `url = ${tomlString(target.url)}`,
+    ...(entries.length === 0 ? [] : [`env_http_headers = { ${entries.join(', ')} }`]),
+  ];
+}
+
+/**
+ * The target is `required`, so Codex holds its first model request until the
+ * server has listed its tools, and exits when it cannot; otherwise that request
+ * goes out within about a second, with whatever has arrived. Codex's own limit
+ * on that wait, 30 s by default, follows the run's. Its clock starts after the
+ * intercept's, so of two equal limits the intercept's ends the run.
+ */
+function buildConfigToml({ headers, origin, target, timeoutMs }: CaptureSetup): string {
   const lines = [
     'model = "crosscheck-stub"',
     'model_provider = "crosscheck"',
     '',
     '[model_providers.crosscheck]',
     'name = "mcp-crosscheck local intercept"',
-    `base_url = "http://127.0.0.1:${port}/v1"`,
+    `base_url = "${origin}/v1"`,
     'wire_api = "responses"',
     '',
     `[mcp_servers.${SERVER_KEY}]`,
+    ...targetLines(target, headers),
+    'required = true',
+    `startup_timeout_sec = ${timeoutMs / 1000}`,
   ];
-  if (target.kind === 'http') {
-    lines.push(`url = ${tomlString(target.url)}`);
-    const headerEntries = Object.keys(target.headers ?? {}).map(
-      (name, index) => [name, `MCP_CROSSCHECK_TARGET_HEADER_${index}`] as const,
-    );
-    if (headerEntries.length > 0) {
-      lines.push(
-        `env_http_headers = { ${headerEntries
-          .map(([name, envName]) => `${tomlString(name)} = ${tomlString(envName)}`)
-          .join(', ')} }`,
-      );
-    }
-    return `${lines.join('\n')}\n`;
-  }
-  // The launcher command line: the target's environment lives in its spec file, not here.
-  lines.push(
-    `command = ${tomlString(target.command)}`,
-    `args = [${target.args.map(tomlString).join(', ')}]`,
-  );
   return `${lines.join('\n')}\n`;
 }
 
-/** A captured body's MCP tools, plus a label for each MCP entry that could not be read. */
-interface CodexCapture {
-  tools: RenderedTool[];
-  unreadable: string[];
-}
-
-function renderCodexTool(name: string, tool: z.infer<typeof CodexTool>): RenderedTool {
-  return renderedToolFromJsonSchema(name, tool.description ?? null, tool.parameters ?? {});
+/**
+ * Codex's account of a required server that failed, to the end of the line it
+ * logs before it exits (0.147.0 and 0.180.0 word it alike).
+ */
+function requiredServerFailure(stderr: string): string | null {
+  return /required MCP servers failed to initialize: .*/.exec(stderr)?.[0] ?? null;
 }
 
 /**
@@ -110,46 +86,41 @@ function renderCodexTool(name: string, tool: z.infer<typeof CodexTool>): Rendere
  * namespace wrapper (`{type: "namespace", name: "mcp__<server>", tools: [...]}`,
  * current as of codex-cli 0.147.0), and the older flat `mcp__<server>__<tool>`
  * function-name form. An entry selected by those names that does not parse is
- * listed, never skipped. Null for a body without a `tools` array.
+ * listed, never skipped.
  */
-function readCodexBody(body: unknown): CodexCapture | null {
-  const parsed = CodexRequestBody.safeParse(body);
-  if (!parsed.success || parsed.data.tools === undefined) return null;
-
-  const capture: CodexCapture = { tools: [], unreadable: [] };
-  const flatPrefix = `mcp__${SERVER_KEY}__`;
-  for (const entry of parsed.data.tools) {
+function readCodexBody(body: unknown): CapturedTools {
+  const entries = bodyTools(body);
+  const captured: CapturedTools = { tools: [], unreadable: [] };
+  for (const entry of entries) {
     if (!isRecord(entry) || typeof entry.name !== 'string') continue;
-    if (entry.type === 'namespace' && entry.name.startsWith('mcp__')) {
-      const namespace = JSON.stringify(entry.name);
-      if (!Array.isArray(entry.tools)) {
-        capture.unreadable.push(`${namespace} (its tools are not a list)`);
-        continue;
-      }
-      for (const [index, rawTool] of entry.tools.entries()) {
-        const tool = CodexTool.safeParse(rawTool);
-        if (tool.success) {
-          capture.tools.push(renderCodexTool(tool.data.name, tool.data));
-        } else {
-          capture.unreadable.push(
-            isRecord(rawTool) && typeof rawTool.name === 'string'
-              ? `${namespace} tool ${JSON.stringify(rawTool.name)}`
-              : `${namespace} entry ${index}`,
-          );
-        }
-      }
+    if (entry.type !== 'namespace' || !entry.name.startsWith('mcp__')) continue;
+    const namespace = JSON.stringify(entry.name);
+    if (!Array.isArray(entry.tools)) {
+      captured.unreadable.push(`${namespace} (its tools are not a list)`);
       continue;
     }
-    if (entry.name.startsWith(flatPrefix)) {
-      const tool = CodexTool.safeParse(entry);
-      if (tool.success) {
-        capture.tools.push(renderCodexTool(tool.data.name.slice(flatPrefix.length), tool.data));
+    for (const [index, declaration] of entry.tools.entries()) {
+      const tool = readDeclaration(declaration, 'parameters');
+      if (tool !== null) {
+        captured.tools.push(tool);
       } else {
-        capture.unreadable.push(JSON.stringify(entry.name));
+        captured.unreadable.push(
+          isRecord(declaration) && typeof declaration.name === 'string'
+            ? `${namespace} tool ${JSON.stringify(declaration.name)}`
+            : `${namespace} entry ${index}`,
+        );
       }
     }
   }
-  return capture;
+  const functions = entries.filter((entry) => isRecord(entry) && entry.type !== 'namespace');
+  const flat = readPrefixedTools(functions, {
+    prefix: `mcp__${SERVER_KEY}__`,
+    schemaKey: 'parameters',
+  });
+  return {
+    tools: [...captured.tools, ...flat.tools],
+    unreadable: [...captured.unreadable, ...flat.unreadable],
+  };
 }
 
 /**
@@ -158,8 +129,7 @@ function readCodexBody(body: unknown): CodexCapture | null {
  * that do not parse are left out. Null when no MCP tool parsed.
  */
 export function surfaceFromCodexBody(body: unknown): RenderedSurface | null {
-  const capture = readCodexBody(body);
-  return capture === null || capture.tools.length === 0 ? null : { tools: capture.tools };
+  return capturedSurface(readCodexBody(body));
 }
 
 /** The model-visible namespace Codex gives the one configured server. */
@@ -280,153 +250,21 @@ export function codexToolRenames(groundTruthNames: readonly string[]): ToolRenam
   return renames;
 }
 
-/** An npx that never started: a missing npx is named with what provides it; anything else keeps the spawn error. */
-function notStartedDetail(code: string, text: string, redact: (text: string) => string): string {
-  const error = excerpt(redact(text));
-  const shown = error === '' ? `spawn failed with ${code}` : error;
-  return code === 'ENOENT'
-    ? `codex could not start — npx is not on PATH; it ships with npm, part of Node.js (${shown})`
-    : `codex could not start — ${shown}`;
-}
-
-async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
-  const startedAt = Date.now();
-  const target = ctx.target;
-  const exec = ctx.exec ?? nodeExec;
-
-  const pin = ctx.pins.codex;
-  const registryVersion =
-    pin === undefined ? await npmLatestVersion(PACKAGE, ctx.workDir, exec, ctx.signal) : null;
-  const spec = `${PACKAGE}@${pin ?? registryVersion ?? 'latest'}`;
-  // The run's one install: the prime fetches `spec` into the caller's npm cache, where the launch finds it.
-  const prime = await exec.capture('npx', ['-y', spec, '--version'], {
-    cwd: ctx.workDir,
-    signal: ctx.signal,
-    timeoutMs: Math.min(ctx.timeoutMs, 180_000),
-  });
-  const resolvedVersion =
-    pin ?? registryVersion ?? prime.stdout.trim().match(VERSION_PATTERN)?.[0] ?? null;
-
-  const finish = (partial: Omit<AdapterRunResult, 'adapter' | 'durationMs' | 'resolvedVersion'>) =>
-    ({
-      adapter: 'codex',
-      durationMs: Date.now() - startedAt,
-      resolvedVersion,
-      ...partial,
-    }) satisfies AdapterRunResult;
-  const broken = (statusDetail: string) =>
-    finish({ canary: null, status: 'adapter-broken', statusDetail, surface: null });
-
-  if (prime.spawnErrorCode !== undefined) {
-    return broken(notStartedDetail(prime.spawnErrorCode, prime.stderr, ctx.redact));
-  }
-  const cache = await exec.capture('npm', ['config', 'get', 'cache'], {
-    cwd: ctx.workDir,
-    signal: ctx.signal,
-    timeoutMs: Math.min(ctx.timeoutMs, 30_000),
-  });
-  const npmCache = cache.stdout.trim();
-  if (cache.code !== 0 || npmCache === '') {
-    const shown = excerpt(ctx.redact(cache.stderr === '' ? cache.stdout : cache.stderr));
-    return broken(
-      `could not read npm's cache directory with npm config get cache — ${
-        shown !== ''
-          ? shown
-          : cache.timedOut
-            ? `npm config get cache timed out after ${Math.min(ctx.timeoutMs, 30_000)}ms`
-            : `npm config get cache exited with code ${cache.code} and printed nothing`
-      }`,
-    );
-  }
-
-  const path = process.env.PATH;
-  if (path === undefined || path === '') {
-    return broken('PATH is required to launch the codex package runner');
-  }
-  const headerEnvironment =
-    target.kind === 'http'
-      ? Object.fromEntries(
-          Object.values(target.headers ?? {}).map((value, index) => [
-            `MCP_CROSSCHECK_TARGET_HEADER_${index}`,
-            value,
-          ]),
-        )
-      : {};
-  const codexHome = await mkdtemp(join(ctx.workDir, 'codex-home-'));
-  const outcome = await interceptModelRequest({
-    launch: async (port) => {
-      await writeFile(join(codexHome, 'config.toml'), buildConfigToml(target, port));
-      ctx.log(`codex: resolved ${resolvedVersion ?? 'unknown version'}, intercept on :${port}`);
-      return exec.spawn('npx', ['-y', spec, 'exec', '--skip-git-repo-check', 'ping'], {
-        cwd: ctx.workDir,
-        env: {
-          CODEX_HOME: codexHome,
-          HOME: codexHome,
-          ...headerEnvironment,
-          NO_PROXY: '*',
-          PATH: path,
-          npm_config_cache: npmCache,
-        },
-        inheritEnv: false,
-        signal: ctx.signal,
-      });
-    },
-    reply: () => ({ body: '{}', status: 200 }),
-    timeoutMs: ctx.timeoutMs,
-  });
-
-  if (outcome.kind === 'exited') {
-    const { spawnErrorCode } = outcome.exit;
-    return broken(
-      spawnErrorCode === undefined
-        ? `codex exited before issuing a model request — ${excerpt(ctx.redact(outcome.stderrTail))}`
-        : notStartedDetail(spawnErrorCode, outcome.stderrTail, ctx.redact),
-    );
-  }
-  if (outcome.kind === 'timeout') {
-    return finish({
-      canary: null,
-      status: 'handshake-failure',
-      statusDetail: `no model request captured within ${ctx.timeoutMs}ms`,
-      surface: null,
-    });
-  }
-
-  if (ctx.artifactsDir !== null) {
-    await writeFile(
-      `${ctx.artifactsDir}/codex.request.json`,
-      JSON.stringify(outcome.body, null, 2),
-    );
-  }
-
-  const capture = readCodexBody(outcome.body) ?? { tools: [], unreadable: [] };
-  const count = capture.unreadable.length;
-  if (count > 0) {
-    return finish({
-      canary: null,
-      status: 'capture-failure',
-      statusDetail: `model request captured but ${count} MCP tool ${count === 1 ? 'entry' : 'entries'} in it could not be read: ${capture.unreadable.join(', ')}`,
-      surface: null,
-    });
-  }
-  const canary = { attempted: false, detail: 'codex adapter is capture-only', ok: null };
-  if (capture.tools.length === 0) {
-    return finish({
-      canary,
-      emptyCapture: { detail: NO_MCP_TOOLS },
-      status: 'ok',
-      statusDetail: null,
-      surface: { tools: [] },
-    });
-  }
-  return finish({ canary, status: 'ok', statusDetail: null, surface: { tools: capture.tools } });
+/** Codex's state directory. It writes there even to print its version. */
+function stateDirectory(home: string): Record<string, string> {
+  return { CODEX_HOME: home };
 }
 
 /** Codex CLI — provider-intercept capture of the converted tool surface. Opt-in. */
-export const codexAdapter: Adapter = {
+export const codexAdapter: Adapter = captureAdapter({
+  handshakeFailure: requiredServerFailure,
+  launch: async (setup) => {
+    await writeFile(join(setup.home, 'config.toml'), buildConfigToml(setup));
+    return { args: ['exec', '--skip-git-repo-check', 'ping'], env: stateDirectory(setup.home) };
+  },
   name: 'codex',
-  optIn: true,
-  run,
-  supports: (_target: TargetSpec) => true,
+  read: readCodexBody,
+  reply: () => ({ body: '{}', status: 200 }),
+  source: npxPackage('@openai/codex', { primeEnv: stateDirectory }),
   toolRenames: codexToolRenames,
-};
+});

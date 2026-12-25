@@ -9,20 +9,24 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCrosscheck } from '../../src/run.js';
 import type { RunReport, TargetSpec } from '../../src/types.js';
 import type { Exec } from '../../src/util/exec.js';
 import { fakeClaudeCodeClient } from '../helpers/fake-clients.js';
-import { captureExec, managed } from '../helpers/fake-exec.js';
+import { installedExec, managed } from '../helpers/fake-exec.js';
 import {
   canonicalEnvNames,
   FIXTURE_SERVER,
+  FIXTURE_TARGET,
+  fixtureAdvertising,
   launchProbes,
+  minimal,
   REPO_ROOT,
   runCli,
+  startHttpFixture,
   TIMEOUT_MS,
 } from './harness.js';
 
@@ -32,30 +36,23 @@ const BUILT_INS = [
   { input_schema: { type: 'object' }, name: 'Bash' },
   { input_schema: { type: 'object' }, name: 'ListMcpResourcesTool' },
 ];
+/** What Claude Code changes in the fixture's own tools, over either transport. */
+const FIXTURE_FINDINGS = [
+  ['description-altered', 'union_modes'],
+  ['anyof-ignored', 'union_modes'],
+  ['description-altered', 'branch_only_fields'],
+  ['anyof-ignored', 'branch_only_fields'],
+];
 const NO_MCP_TOOLS =
-  'tools-bearing model request captured but it carried no MCP tools for the configured target';
+  'model request captured but it carried no MCP tools — the server may have failed to start under claude-code';
 
-/** The fixture, advertising `tools` in place of its own. */
-function fixtureAdvertising(tools: unknown[]): TargetSpec {
-  return {
-    args: [FIXTURE_SERVER],
-    command: process.execPath,
-    env: { MCP_FIXTURE_TOOLS: JSON.stringify(tools) },
-    kind: 'stdio',
-  };
-}
-
-/** A minimal advertised tool. */
-const minimal = (name: string) => ({ inputSchema: { type: 'object' }, name });
 /** Claude Code's entries for minimal tools it sends as `names`. */
 const prefixed = (names: string[]) =>
   names.map((name) => ({ input_schema: { type: 'object' }, name: `mcp__target__${name}` }));
 
 /** An installed `claude` reporting a version, whose launch is `spawn`. */
-const installed = (spawn: Exec['spawn']): Exec => ({
-  capture: captureExec({ stdout: '2.1.325 (Claude Code)\n' }).capture,
-  spawn,
-});
+const installed = (spawn: Exec['spawn']): Exec =>
+  installedExec(spawn, { stdout: '2.1.325 (Claude Code)\n' });
 
 function runClaudeCode(target: TargetSpec, exec: Exec, timeoutMs = TIMEOUT_MS): Promise<RunReport> {
   return runCrosscheck({ adapters: ['claude-code'], exec, target, timeoutMs });
@@ -81,10 +78,7 @@ describe('claude-code orchestration', () => {
 
   test('the same capture against a server that advertises tools is a handshake-failure', async () => {
     const fake = fakeClaudeCodeClient([{ tools: BUILT_INS }]);
-    const report = await runClaudeCode(
-      { args: [FIXTURE_SERVER], command: process.execPath, env: {}, kind: 'stdio' },
-      installed(fake.spawn),
-    );
+    const report = await runClaudeCode(FIXTURE_TARGET, installed(fake.spawn));
     const [claudeCode] = report.adapters;
     expect(report.pass).toBe(false);
     expect([
@@ -200,12 +194,9 @@ describe.skipIf(!CLAUDE_CODE_LANE)('claude-code lane', () => {
       detail: 'claude-code adapter is capture-only',
       ok: null,
     });
-    expect(claudeCode?.findings.map((finding) => [finding.rule, finding.path])).toEqual([
-      ['description-altered', 'union_modes'],
-      ['anyof-ignored', 'union_modes'],
-      ['description-altered', 'branch_only_fields'],
-      ['anyof-ignored', 'branch_only_fields'],
-    ]);
+    expect(claudeCode?.findings.map((finding) => [finding.rule, finding.path])).toEqual(
+      FIXTURE_FINDINGS,
+    );
   }, 600_000);
 
   test('starts the target exactly as ground truth does, with every --env name intact', async () => {
@@ -266,6 +257,48 @@ describe.skipIf(!CLAUDE_CODE_LANE)('claude-code lane', () => {
       claudeCode?.toolCount,
       claudeCode?.findings,
     ]).toEqual([0, true, 'ok', 0, []]);
+  }, 600_000);
+
+  test('captures a protected streamable-http target, keeping its header value out of every output', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'crosscheck-claude-code-http-'));
+    const secret = 'claude-http-dummy';
+    const fixture = await startHttpFixture({
+      MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
+      MCP_REQUIRED_HEADER_VALUE: secret,
+    });
+    try {
+      const result = await runCli(
+        [
+          '--adapters',
+          'claude-code',
+          '--header',
+          `X-Fixture-Auth: ${secret}`,
+          '--artifacts',
+          dir,
+          '--json',
+          '--http',
+          fixture.url,
+        ],
+        540_000,
+      );
+      const report = JSON.parse(result.stdout) as RunReport;
+      const [claudeCode] = report.adapters;
+      expect([claudeCode?.status, claudeCode?.statusDetail, claudeCode?.toolCount]).toEqual([
+        'ok',
+        null,
+        6,
+      ]);
+      expect(claudeCode?.findings.map((finding) => [finding.rule, finding.path])).toEqual(
+        FIXTURE_FINDINGS,
+      );
+      expect(result.stdout + result.stderr).not.toContain(secret);
+      for (const file of ['report.json', 'claude-code.request.json']) {
+        expect(await readFile(join(dir, file), 'utf8')).not.toContain(secret);
+      }
+    } finally {
+      fixture.stop();
+      await rm(dir, { force: true, recursive: true });
+    }
   }, 600_000);
 
   test('every name Claude Code rewrites or drops is matched by the rename model', async () => {

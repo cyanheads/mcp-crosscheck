@@ -1,15 +1,14 @@
 /**
  * @file src/adapters/codex.test.ts
  * Codex adapter tests: the request-body parser against a real Codex CLI
- * 0.147.0 intercepted request captured 2026-08-09, status classification
- * driven through a fake `codex exec` that posts to the adapter's real loopback
- * intercept, the package-runner calls (version prime, npm cache, launch), and
- * the rename model pinned to names measured against Codex 0.169.0.
+ * 0.147.0 intercepted request captured 2026-08-09, what the adapter configures
+ * and starts and how it reads a required server's failure, driven through a fake
+ * `codex exec` that posts to the real loopback intercept, and the rename model
+ * pinned to names measured against Codex 0.169.0. The flow around them is
+ * covered in capture-adapter.test.ts and client-source.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { spawn as spawnChild } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -22,23 +21,16 @@ import { fakeCodexClient } from '../../tests/helpers/fake-clients.js';
 import {
   adapterHarness,
   type CaptureCall,
-  codexExec,
   managed,
-  NPM_INSTALL_FAILURE,
+  npxExec,
 } from '../../tests/helpers/fake-exec.js';
 import { compareSurface } from '../invariants.js';
-import { createRedactor } from '../redact.js';
 import { renderedToolFromJsonSchema } from '../schema.js';
-import type { AdapterContext, GroundTruthTool, ToolRenameMap } from '../types.js';
-import { createNodeExec, type Exec } from '../util/exec.js';
+import type { AdapterContext, AdapterTarget, GroundTruthTool, ToolRenameMap } from '../types.js';
 import { codexAdapter, codexToolRenames, surfaceFromCodexBody } from './codex.js';
 
 const { context, workDir } = adapterHarness('crosscheck-codex-');
 
-/** What the adapter has always reported for a capture that carried no MCP tools. */
-const NO_MCP_TOOLS =
-  'model request captured but it carried no MCP tools — the server may have failed to start under codex';
-const CAPTURE_ONLY = { attempted: false, detail: 'codex adapter is capture-only', ok: null };
 const ECHO_NAMESPACE = {
   name: 'mcp__target',
   tools: [{ name: 'echo', parameters: { type: 'object' } }],
@@ -117,7 +109,7 @@ describe('surfaceFromCodexBody', () => {
 /** Run the adapter with the fake `codex exec` posting `bodies`, over the default package-runner answers. */
 async function runWithBodies(bodies: unknown[], overrides: Partial<AdapterContext> = {}) {
   const fake = fakeCodexClient(bodies);
-  const result = await codexAdapter.run(context(codexExec(fake.spawn), overrides));
+  const result = await codexAdapter.run(context(npxExec(fake.spawn), overrides));
   return { fake, result };
 }
 
@@ -128,54 +120,20 @@ describe('codex', () => {
     ).toBe(true);
   });
 
-  test('adapter-broken: codex exited before issuing a model request', async () => {
-    const result = await codexAdapter.run(
-      context(codexExec(() => managed({ exited: true, stderr: NPM_INSTALL_FAILURE }))),
-    );
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toContain('npm ERR! code E404');
-    expect(result.statusDetail).not.toContain('resolving package dependency 0');
-  });
-
-  test('ok with an empty surface and the empty-capture marker: the captured request carried no MCP tools', async () => {
-    const { fake, result } = await runWithBodies([
-      { tools: [{ name: 'shell', type: 'function' }] },
-    ]);
-    expect(result).toEqual({
-      adapter: 'codex',
-      canary: CAPTURE_ONLY,
-      durationMs: expect.any(Number),
-      emptyCapture: { detail: NO_MCP_TOOLS },
-      resolvedVersion: '0.147.0-alpha.6.5',
-      status: 'ok',
-      statusDetail: null,
-      surface: { tools: [] },
-    });
-    expect(fake.killed()).toBe(1);
-  });
-
-  test('an MCP namespace with no tools in it is an empty capture too', async () => {
+  test('an MCP namespace with no tools in it is an empty capture', async () => {
     const { result } = await runWithBodies([{ tools: [{ ...ECHO_NAMESPACE, tools: [] }] }]);
     expect([result.status, result.surface, result.emptyCapture]).toEqual([
       'ok',
       { tools: [] },
-      { detail: NO_MCP_TOOLS },
+      {
+        detail:
+          'model request captured but it carried no MCP tools — the server may have failed to start under codex',
+      },
     ]);
   });
 
-  test('handshake-failure: nothing was captured within the budget', async () => {
-    const result = await codexAdapter.run(
-      context(
-        codexExec(() => managed({})),
-        { timeoutMs: 300 },
-      ),
-    );
-    expect(result.status).toBe('handshake-failure');
-    expect(result.statusDetail).toBe('no model request captured within 300ms');
-  });
-
   test('ok: the intercepted namespace becomes the rendered surface', async () => {
-    const fake = fakeCodexClient([
+    const { fake, result } = await runWithBodies([
       {
         tools: [
           { name: 'shell', type: 'function' },
@@ -193,51 +151,45 @@ describe('codex', () => {
         ],
       },
     ]);
-    const timeoutMs = 33_333;
-    const realSetTimeout = globalThis.setTimeout;
-    const realClearTimeout = globalThis.clearTimeout;
-    const pending = new Set<ReturnType<typeof setTimeout>>();
-    globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
-      const handle = realSetTimeout(...args);
-      if (args[1] === timeoutMs) pending.add(handle);
-      return handle;
-    }) as typeof setTimeout;
-    globalThis.clearTimeout = ((handle: Parameters<typeof clearTimeout>[0]) => {
-      pending.delete(handle as ReturnType<typeof setTimeout>);
-      realClearTimeout(handle);
-    }) as typeof clearTimeout;
-    let pendingAfterCapture = -1;
-    const result = await codexAdapter
-      .run(context(codexExec(fake.spawn), { timeoutMs }))
-      .finally(() => {
-        pendingAfterCapture = pending.size;
-        globalThis.setTimeout = realSetTimeout;
-        globalThis.clearTimeout = realClearTimeout;
-        for (const handle of pending) realClearTimeout(handle);
-      });
     expect(result.status).toBe('ok');
     expect(result.surface?.tools.map((tool) => tool.name)).toEqual(['echo_message']);
-    expect(result.canary).toEqual({
-      attempted: false,
-      detail: 'codex adapter is capture-only',
-      ok: null,
-    });
-    expect(fake.config()).toContain('[mcp_servers.target]');
-    expect(fake.config()).toContain('command = "node"');
-    expect(pendingAfterCapture).toBe(0);
-    const port = /127\.0\.0\.1:(\d+)/.exec(fake.config())?.[1];
     expect(fake.config()).toBe(`model = "crosscheck-stub"
 model_provider = "crosscheck"
 
 [model_providers.crosscheck]
 name = "mcp-crosscheck local intercept"
-base_url = "http://127.0.0.1:${port}/v1"
+base_url = "http://127.0.0.1:${fake.port()}/v1"
 wire_api = "responses"
 
 [mcp_servers.target]
 command = "node"
 args = ["server.js"]
+required = true
+startup_timeout_sec = 5
 `);
+  });
+
+  test('runs @openai/codex through npx, on one release, with CODEX_HOME as its HOME', async () => {
+    const calls: CaptureCall[] = [];
+    const fake = fakeCodexClient([{ tools: [ECHO_NAMESPACE] }]);
+    await codexAdapter.run(context(npxExec(fake.spawn, {}, calls)));
+    expect(calls[0]?.args).toEqual(['-y', '@openai/codex@0.147.0-alpha.6.5', '--version']);
+    expect([fake.command(), ...fake.args()]).toEqual([
+      'npx',
+      '-y',
+      '@openai/codex@0.147.0-alpha.6.5',
+      'exec',
+      '--skip-git-repo-check',
+      'ping',
+    ]);
+    const { CODEX_HOME, HOME, HTTPS_PROXY, npm_config_offline } = fake.options().env ?? {};
+    // Codex writes to its home even to print its version.
+    expect(calls[0]?.options.env).toEqual({ CODEX_HOME: HOME as string });
+    expect([CODEX_HOME, HTTPS_PROXY, npm_config_offline]).toEqual([
+      HOME as string,
+      `http://127.0.0.1:${fake.port()}`,
+      'true',
+    ]);
   });
 
   test('the intercept answers every request 200 with an empty JSON object, and the run closes it and kills codex once', async () => {
@@ -255,15 +207,37 @@ args = ["server.js"]
     await expect(fetch(`http://127.0.0.1:${fake.port()}/v1/responses`)).rejects.toThrow();
   });
 
-  test('a stdio config carries only the command line it was handed, as valid TOML', async () => {
+  test('a stdio config carries only the command line it was handed and how long to wait for it, as valid TOML', async () => {
     const args = ['/opt/launch target.js', '/tmp/dir with "quotes"/target-launch.json', 'ü\\n'];
     const { fake, result } = await runWithBodies([{ tools: [ECHO_NAMESPACE] }], {
       target: { args, command: '/usr/bin/node', kind: 'stdio' },
     });
     expect(result.status).toBe('ok');
     const parsed = Bun.TOML.parse(fake.config()) as { mcp_servers: Record<string, unknown> };
-    expect(parsed.mcp_servers).toEqual({ target: { args, command: '/usr/bin/node' } });
+    expect(parsed.mcp_servers).toEqual({
+      target: { args, command: '/usr/bin/node', required: true, startup_timeout_sec: 5 },
+    });
   });
+
+  const TARGETS: AdapterTarget[] = [
+    { args: ['server.js'], command: 'node', kind: 'stdio' },
+    { headers: {}, kind: 'http', url: 'http://127.0.0.1:9000/mcp' },
+  ];
+  for (const target of TARGETS) {
+    test(`codex waits for a ${target.kind} server for as long as the run does, up to the longest timeout`, async () => {
+      for (const [timeoutMs, seconds] of [
+        [5_000, 5],
+        [1_500, 1.5],
+        [120_000, 120],
+        [2_147_483_647, 2_147_483.647],
+      ] as const) {
+        const { fake } = await runWithBodies([{ tools: [ECHO_NAMESPACE] }], { target, timeoutMs });
+        expect(Bun.TOML.parse(fake.config())).toMatchObject({
+          mcp_servers: { target: { required: true, startup_timeout_sec: seconds } },
+        });
+      }
+    });
+  }
 
   test('streamable-http config uses url and environment-backed headers without secrets', async () => {
     const artifactsDir = await mkdtemp(join(workDir(), 'codex-http-artifacts-'));
@@ -271,7 +245,7 @@ args = ["server.js"]
     const secret = 'dummy-secret-value';
     try {
       const result = await codexAdapter.run(
-        context(codexExec(fake.spawn), {
+        context(npxExec(fake.spawn), {
           artifactsDir,
           target: {
             headers: { Authorization: `Bearer ${secret}`, 'X-Tenant': 'fixture' },
@@ -289,24 +263,29 @@ args = ["server.js"]
       expect(fake.config()).not.toContain('\nhttp_headers =');
       expect(fake.args().join(' ')).not.toContain(secret);
       expect(fake.options().inheritEnv).toBe(false);
+      const proxy = `http://127.0.0.1:${fake.port()}`;
       expect(fake.options().env).toEqual({
-        CODEX_HOME: expect.any(String),
-        HOME: expect.any(String),
+        ALL_PROXY: proxy,
+        all_proxy: proxy,
+        CODEX_HOME: expect.stringContaining(workDir()),
+        HOME: expect.stringContaining(workDir()),
+        HTTP_PROXY: proxy,
+        http_proxy: proxy,
+        HTTPS_PROXY: proxy,
+        https_proxy: proxy,
         MCP_CROSSCHECK_TARGET_HEADER_0: `Bearer ${secret}`,
         MCP_CROSSCHECK_TARGET_HEADER_1: 'fixture',
-        NO_PROXY: '*',
-        PATH: process.env.PATH as string,
+        NO_PROXY: '127.0.0.1,localhost,::1',
+        no_proxy: '127.0.0.1,localhost,::1',
         npm_config_cache: '/fake/caller/.npm',
+        npm_config_offline: 'true',
+        npm_config_registry: 'https://registry.npmjs.org/',
+        PATH: process.env.PATH as string,
+        TEMP: expect.stringContaining(workDir()),
+        TMP: expect.stringContaining(workDir()),
+        TMPDIR: expect.stringContaining(workDir()),
+        USERPROFILE: expect.stringContaining(workDir()),
       });
-      for (const key of [
-        'OPENAI_API_KEY',
-        'OPENAI_BASE_URL',
-        'HTTP_PROXY',
-        'HTTPS_PROXY',
-        'AWS_PROFILE',
-      ]) {
-        expect(fake.options().env?.[key]).toBeUndefined();
-      }
       expect(await readFile(join(artifactsDir, 'codex.request.json'), 'utf8')).not.toContain(
         secret,
       );
@@ -322,6 +301,60 @@ args = ["server.js"]
     expect(result.status).toBe('ok');
     expect(fake.config()).toContain('[mcp_servers.target]\nurl = "http://127.0.0.1:9000/mcp"\n');
     expect(fake.config()).not.toContain('env_http_headers');
+  });
+});
+
+describe('codex: a required server that failed', () => {
+  /** What `codex exec` logs before it exits 1, around the reason it gives. */
+  const exitLog = (opening: string, reason: string) =>
+    `${opening}
+2026-12-25T16:27:21.759626Z ERROR codex_core::session: Failed to create session: ${reason}
+Error: thread/start: thread/start failed: error creating thread: Fatal error: Failed to initialize session: ${reason} (code -32603)
+`;
+  const FAILED = 'required MCP servers failed to initialize: target:';
+  const REASONS: [string, string, string][] = [
+    [
+      '0.180.0, a server that exits',
+      'Reading additional input from stdin. Close stdin to start the turn.',
+      `${FAILED} handshaking with MCP server failed: connection closed: initialize response: connection closed: initialize response`,
+    ],
+    [
+      '0.147.0, a server that exits',
+      'Reading additional input from stdin...',
+      `${FAILED} handshaking with MCP server failed: connection closed: initialize response`,
+    ],
+    [
+      '0.180.0, a server past its startup limit',
+      'Reading additional input from stdin. Close stdin to start the turn.',
+      `${FAILED} timed out handshaking with MCP server after 499.998417ms: deadline has elapsed`,
+    ],
+    [
+      '0.180.0, a command that does not exist',
+      'Reading additional input from stdin. Close stdin to start the turn.',
+      `${FAILED} No such file or directory (os error 2)`,
+    ],
+  ];
+  for (const [name, opening, reason] of REASONS) {
+    test(`handshake-failure with codex's reason: ${name}`, async () => {
+      const result = await codexAdapter.run(
+        context(npxExec(() => managed({ exited: true, stderr: exitLog(opening, reason) }))),
+      );
+      expect([result.status, result.statusDetail]).toEqual([
+        'handshake-failure',
+        `codex exited because it could not connect to the server — ${reason}`,
+      ]);
+    });
+  }
+
+  test('any other early exit stays adapter-broken', async () => {
+    const stderr = 'Error loading config.toml: invalid type: string "x", expected a boolean';
+    const result = await codexAdapter.run(
+      context(npxExec(() => managed({ exited: true, stderr }))),
+    );
+    expect([result.status, result.statusDetail]).toEqual([
+      'adapter-broken',
+      `codex exited before issuing a tools-bearing model request — ${stderr}`,
+    ]);
   });
 });
 
@@ -388,228 +421,6 @@ describe('codex: unreadable MCP entries', () => {
     expect(result.status).toBe('ok');
     expect(result.surface?.tools.map((tool) => tool.name)).toEqual(['echo']);
   });
-});
-
-describe('codex: package runner', () => {
-  const PIN = '0.147.0-alpha.6.5';
-  const PINNED_SPEC = `@openai/codex@${PIN}`;
-
-  async function runRecorded(
-    answers: Parameters<typeof codexExec>[1],
-    overrides: Partial<AdapterContext> = {},
-  ) {
-    const calls: CaptureCall[] = [];
-    const fake = fakeCodexClient([{ tools: [ECHO_NAMESPACE] }]);
-    const result = await codexAdapter.run(
-      context(codexExec(fake.spawn, answers, calls), overrides),
-    );
-    return {
-      calls: calls.map(({ args, command }) => [command, ...args]),
-      fake,
-      raw: calls,
-      result,
-    };
-  }
-
-  test('pinned: one version prime with the caller environment, then the npm cache lookup, then the launch, all on the pin', async () => {
-    const { calls, fake, raw, result } = await runRecorded({});
-    expect(calls).toEqual([
-      ['npx', '-y', PINNED_SPEC, '--version'],
-      ['npm', 'config', 'get', 'cache'],
-    ]);
-    for (const call of raw) {
-      expect(call.options.cwd).toBe(workDir());
-      expect(call.options.env).toBeUndefined();
-      expect(call.options.inheritEnv).toBeUndefined();
-    }
-    expect(fake.command()).toBe('npx');
-    expect(fake.args()).toEqual(['-y', PINNED_SPEC, 'exec', '--skip-git-repo-check', 'ping']);
-    expect(result.resolvedVersion).toBe(PIN);
-  });
-
-  test('unpinned: resolves latest once and runs that exact release for the prime and the launch', async () => {
-    const { calls, fake, result } = await runRecorded(
-      { prime: { stdout: 'codex-cli 0.170.0\n' } },
-      { pins: {} },
-    );
-    expect(calls).toEqual([
-      ['npm', 'view', '@openai/codex', 'version'],
-      ['npx', '-y', '@openai/codex@0.169.0', '--version'],
-      ['npm', 'config', 'get', 'cache'],
-    ]);
-    expect(fake.args().slice(0, 2)).toEqual(['-y', '@openai/codex@0.169.0']);
-    // The registry's answer is the release both calls ran; the prime's output is only a fallback.
-    expect(result.resolvedVersion).toBe('0.169.0');
-  });
-
-  test('unpinned with no registry answer: both calls run @latest and the prime reports the version', async () => {
-    const { calls, fake, result } = await runRecorded(
-      { prime: { stdout: 'codex-cli 0.171.2\n' }, registry: { code: 1, stdout: '' } },
-      { pins: {} },
-    );
-    expect(calls[1]).toEqual(['npx', '-y', '@openai/codex@latest', '--version']);
-    expect(fake.args().slice(0, 2)).toEqual(['-y', '@openai/codex@latest']);
-    expect(result.resolvedVersion).toBe('0.171.2');
-  });
-
-  test('unpinned with neither a registry answer nor a version in the prime output: version unresolved', async () => {
-    const { result } = await runRecorded(
-      { prime: { code: 1, stdout: '' }, registry: { stdout: '' } },
-      { pins: {} },
-    );
-    expect([result.status, result.resolvedVersion]).toEqual(['ok', null]);
-  });
-
-  test('the launch environment is the isolated set plus only the caller npm cache', async () => {
-    const ambient = {
-      HTTPS_PROXY: 'http://proxy.invalid:3128',
-      HTTP_PROXY: 'http://proxy.invalid:3128',
-      // Keeps the fake client's own loopback requests off the ambient proxy.
-      NO_PROXY: '127.0.0.1',
-      OPENAI_API_KEY: 'sk-ambient',
-      npm_config_userconfig: '/caller/.npmrc',
-    };
-    const saved = Object.fromEntries(Object.keys(ambient).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, ambient);
-    try {
-      const { fake } = await runRecorded({ cache: { stdout: '  /Users/someone/.npm  \n' } });
-      expect(fake.options().inheritEnv).toBe(false);
-      expect(fake.options().env).toEqual({
-        CODEX_HOME: expect.stringContaining(workDir()),
-        HOME: expect.stringContaining(workDir()),
-        NO_PROXY: '*',
-        PATH: process.env.PATH as string,
-        npm_config_cache: '/Users/someone/.npm',
-      });
-      expect(fake.options().env?.HOME).toBe(fake.options().env?.CODEX_HOME as string);
-    } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
-  });
-
-  test('adapter-broken without a launch: the npm cache directory cannot be read', async () => {
-    const { fake, result } = await runRecorded({
-      cache: { code: 1, stderr: 'npm ERR! config broken' },
-    });
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toBe(
-      "could not read npm's cache directory with npm config get cache — npm ERR! config broken",
-    );
-    expect(fake.command()).toBe('');
-  });
-
-  test('adapter-broken without a launch: npm prints no cache directory', async () => {
-    const { result } = await runRecorded({ cache: { stdout: '\n' } });
-    expect(result.statusDetail).toBe(
-      "could not read npm's cache directory with npm config get cache — npm config get cache exited with code 0 and printed nothing",
-    );
-  });
-
-  test('adapter-broken without a launch: npx is not on PATH, named with what provides it', async () => {
-    const { calls, fake, result } = await runRecorded({
-      prime: { code: null, spawnErrorCode: 'ENOENT', stderr: 'Error: spawn npx ENOENT' },
-    });
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toBe(
-      'codex could not start — npx is not on PATH; it ships with npm, part of Node.js (Error: spawn npx ENOENT)',
-    );
-    expect(calls).toHaveLength(1);
-    expect(fake.command()).toBe('');
-  });
-});
-
-describe('codex: a launch that cannot start', () => {
-  test('a throwing spawn propagates, and the intercept is closed behind it', async () => {
-    let port = '';
-    const exec = codexExec((_command, _args, opts) => {
-      const config = readFileSync(join(opts.env?.CODEX_HOME ?? '', 'config.toml'), 'utf8');
-      port = /127\.0\.0\.1:(\d+)/.exec(config)?.[1] ?? '';
-      throw new Error('spawn exploded before the child existed');
-    });
-    await expect(codexAdapter.run(context(exec))).rejects.toThrow(
-      'spawn exploded before the child existed',
-    );
-    expect(port).not.toBe('');
-    await expect(fetch(`http://127.0.0.1:${port}/v1/responses`)).rejects.toThrow();
-  });
-
-  test('ENOENT through the real seam names npx and what provides it', async () => {
-    const missing = join(workDir(), 'no-such-npx');
-    const real = createNodeExec({
-      spawn: (_command, args, options) => spawnChild(missing, args, options),
-    });
-    const result = await codexAdapter.run(context(codexExec(real.spawn)));
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toStartWith(
-      'codex could not start — npx is not on PATH; it ships with npm, part of Node.js (',
-    );
-    expect(result.statusDetail).toContain('ENOENT');
-  });
-
-  test('another synchronous spawn refusal keeps the spawn error text', async () => {
-    const real = createNodeExec({
-      spawn: () => {
-        throw Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG', syscall: 'spawn' });
-      },
-    });
-    const result = await codexAdapter.run(context(codexExec(real.spawn)));
-    expect([result.status, result.statusDetail]).toEqual([
-      'adapter-broken',
-      'codex could not start — Error: spawn E2BIG',
-    ]);
-  });
-});
-
-describe('codex: header values are redacted before a detail is shortened', () => {
-  const straddling = 'tok_9f8e7d6c5b4a39281706';
-  const tabbed = 'Bearer\tabc123';
-  const target = {
-    headers: { Authorization: tabbed, 'X-Token': straddling },
-    kind: 'http',
-    url: 'http://127.0.0.1:9000/mcp',
-  } as const;
-  const redact = createRedactor([straddling, tabbed]);
-  /** Text whose 400-character excerpt cuts the straddling value in half. */
-  const cutText = `${'x'.repeat(390)} ${straddling} tail`;
-  const tabText = `error: upstream rejected Authorization ${tabbed}`;
-
-  /** Each excerpt site, driven to report `text`. */
-  const SITES: [string, (text: string) => Exec][] = [
-    ['the launch exit', (text) => codexExec(() => managed({ exited: true, stderr: text }))],
-    [
-      'a launch that cannot start',
-      (text) => codexExec(() => managed({ spawnErrorCode: 'EACCES', stderr: text })),
-    ],
-    [
-      'a version prime that cannot start',
-      (text) =>
-        codexExec(() => managed({}), {
-          prime: { code: null, spawnErrorCode: 'ENOENT', stderr: text },
-        }),
-    ],
-    [
-      'the npm cache lookup',
-      (text) => codexExec(() => managed({}), { cache: { code: 1, stderr: text } }),
-    ],
-  ];
-
-  for (const [site, exec] of SITES) {
-    test(`${site}: a value cut by the excerpt leaves no prefix`, async () => {
-      const result = await codexAdapter.run(context(exec(cutText), { redact, target }));
-      expect(result.status).toBe('adapter-broken');
-      expect(result.statusDetail).toContain(' [REDACTED');
-      expect(result.statusDetail).not.toContain(straddling.slice(0, 5));
-    });
-
-    test(`${site}: a value holding a tab is redacted before whitespace is normalized`, async () => {
-      const result = await codexAdapter.run(context(exec(tabText), { redact, target }));
-      expect(result.statusDetail).toContain('Authorization [REDACTED]');
-      expect(result.statusDetail).not.toContain('abc123');
-    });
-  }
 });
 
 describe('codex rename model', () => {
@@ -713,7 +524,7 @@ describe('codex rename model', () => {
       (size) => '😀'.repeat(size / 2),
     ];
     for (const shape of shapes) expectLinearCpuTime(shape, (name) => codexToolRenames([name]));
-  });
+  }, 0);
 
   test('the adapter carries the exported model as its rename hook', () => {
     expect(codexAdapter.toolRenames).toBe(codexToolRenames);

@@ -92,6 +92,7 @@ export function managed(opts: {
   onKill?: () => void;
   spawnErrorCode?: string;
   stderr?: string;
+  stdout?: string;
 }): ManagedProcess {
   const exited = opts.exited === true || opts.spawnErrorCode !== undefined;
   const end = Promise.withResolvers<ChildExit>();
@@ -110,7 +111,7 @@ export function managed(opts: {
       end.resolve({ code: null, signal: 'SIGKILL' });
     },
     stderrTail: () => opts.stderr ?? '',
-    stdoutTail: () => '',
+    stdoutTail: () => opts.stdout ?? '',
   };
 }
 
@@ -158,15 +159,22 @@ export interface CaptureCall {
   options: ExecOptions;
 }
 
+/** What the fake `npm config get` knows; a key it lacks prints as `undefined`, as npm prints an unset one. */
+const FAKE_NPM_CONFIG = new Map([
+  ['cache', '/fake/caller/.npm'],
+  ['registry', 'https://registry.npmjs.org/'],
+]);
+
 /**
- * Codex's package-runner seam: `npm view` answers `registry`, `npx … --version`
- * answers `prime`, and `npm config get cache` answers `cache`, each layered over
- * a successful default. Every capture is appended to `calls`.
+ * The package-runner seam of an adapter built on `npxPackage`: `npm view`
+ * answers `registry`, `npx … --version` answers `prime`, and `npm config get`
+ * answers `config`, each layered over a successful default. The client itself
+ * is `spawn`. Every capture is appended to `calls`.
  */
-export function codexExec(
+export function npxExec(
   spawn: Exec['spawn'],
   answers: {
-    cache?: Partial<ExecResult>;
+    config?: Partial<ExecResult>;
     prime?: Partial<ExecResult>;
     registry?: Partial<ExecResult>;
   } = {},
@@ -175,13 +183,34 @@ export function codexExec(
   return {
     capture: (command, args, options) => {
       calls.push({ args, command, options });
+      const [subcommand, , ...keys] = args;
+      const config = keys.map((key) => `${key}=${FAKE_NPM_CONFIG.get(key) ?? 'undefined'}\n`);
       const answer =
-        command === 'npm' && args[0] === 'view'
+        command === 'npm' && subcommand === 'view'
           ? { stdout: '0.169.0\n', ...answers.registry }
-          : command === 'npm' && args[0] === 'config'
-            ? { stdout: '/fake/caller/.npm\n', ...answers.cache }
-            : { stdout: 'codex-cli 0.169.0\n', ...answers.prime };
+          : command === 'npm' && subcommand === 'config'
+            ? { stdout: config.join(''), ...answers.config }
+            : { stdout: 'client 0.169.0\n', ...answers.prime };
       return Promise.resolve({ ...EXEC_DEFAULT, ...answer });
+    },
+    spawn,
+  };
+}
+
+/**
+ * The seam of an adapter built on `installedExecutable`: `<command> --version`
+ * answers `version`, layered over a success that prints nothing, and the client
+ * itself is `spawn`. Every capture is appended to `calls`.
+ */
+export function installedExec(
+  spawn: Exec['spawn'],
+  version: Partial<ExecResult>,
+  calls: CaptureCall[] = [],
+): Exec {
+  return {
+    capture: (command, args, options) => {
+      calls.push({ args, command, options });
+      return Promise.resolve({ ...EXEC_DEFAULT, ...version });
     },
     spawn,
   };

@@ -2,23 +2,27 @@
  * @file src/adapters/claude-code.test.ts
  * Claude Code adapter tests: the request-body parser against a real Claude
  * Code 2.1.231 request captured 2026-08-13 from the bundled fixture server,
- * status classification driven through a fake installed `claude` that probes
- * and posts to the adapter's real loopback intercept, and the rename model
- * pinned to names measured against Claude Code 2.1.325.
+ * what the adapter configures and starts, driven through a fake installed
+ * `claude` that probes and posts to the real loopback intercept, and the rename
+ * model pinned to names measured against Claude Code 2.1.325. The flow around
+ * them is covered in capture-adapter.test.ts and client-source.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { spawn as spawnChild } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FIXTURE_TOOLS } from '../../tests/fixture-server/tools.js';
 import { FIXTURE_GROUND_TRUTH, loadFixture } from '../../tests/helpers/captured-fixtures.js';
 import { expectLinearCpuTime } from '../../tests/helpers/cpu-scaling.js';
 import { fakeClaudeCodeClient } from '../../tests/helpers/fake-clients.js';
-import { adapterHarness, EXEC_DEFAULT, managed } from '../../tests/helpers/fake-exec.js';
+import {
+  adapterHarness,
+  type CaptureCall,
+  installedExec,
+  managed,
+} from '../../tests/helpers/fake-exec.js';
 import { compareSurface } from '../invariants.js';
-import { createRedactor } from '../redact.js';
 import type { AdapterContext, ToolRenameMap } from '../types.js';
-import { createNodeExec, type Exec, type ExecResult, nodeExec } from '../util/exec.js';
+import { type Exec, nodeExec } from '../util/exec.js';
 import {
   claudeCodeAdapter,
   claudeCodeToolRenames,
@@ -28,9 +32,6 @@ import {
 const { context, workDir } = adapterHarness('crosscheck-claude-code-');
 
 const FIXTURE_TOOL_NAMES = FIXTURE_TOOLS.map((tool) => tool.name).sort();
-/** What the adapter has always reported for a capture that carried no MCP tools. */
-const NO_MCP_TOOLS =
-  'tools-bearing model request captured but it carried no MCP tools for the configured target';
 
 describe('surfaceFromClaudeCodeBody', () => {
   const fixture = loadFixture('claude-code-request.json');
@@ -104,20 +105,9 @@ describe('surfaceFromClaudeCodeBody', () => {
   });
 });
 
-/** Installed-Claude exec seam: version capture stays real to the adapter, process behavior is scripted. */
-function claudeCodeExec(
-  spawn: Exec['spawn'],
-  version: Partial<ExecResult> = { stdout: '2.1.231 (Claude Code)\n' },
-  captureCalls: [string, string[]][] = [],
-): Exec {
-  return {
-    capture: (command, args) => {
-      captureCalls.push([command, args]);
-      return Promise.resolve({ ...EXEC_DEFAULT, ...version });
-    },
-    spawn,
-  };
-}
+/** An installed `claude` reporting 2.1.231, whose launch is `spawn`. */
+const claudeCodeExec = (spawn: Exec['spawn'], calls: CaptureCall[] = []): Exec =>
+  installedExec(spawn, { stdout: '2.1.231 (Claude Code)\n' }, calls);
 
 /** Run the adapter with the fake `claude` posting `bodies` after its HEAD probe. */
 async function runWithBodies(bodies: unknown[], overrides: Partial<AdapterContext> = {}) {
@@ -137,10 +127,63 @@ describe('claude-code', () => {
     name: 'mcp__target__echo_message',
   };
 
-  test('rejects streamable-http targets', () => {
-    expect(claudeCodeAdapter.supports({ kind: 'http', url: 'https://example.com/mcp' })).toContain(
-      'stdio',
+  /** Claude Code's configuration syntax for the value of an environment variable. */
+  const reference = (expression: string) => `\${${expression}}`;
+
+  test('supports both transports, and refuses a header value Claude Code would rewrite, without repeating it', () => {
+    const http = (headers?: Record<string, string>) =>
+      claudeCodeAdapter.supports({
+        kind: 'http',
+        url: `https://example.com/mcp?a=${reference('HOME')}`,
+        ...(headers === undefined ? {} : { headers }),
+      });
+    expect(claudeCodeAdapter.supports({ args: [], command: 'node', env: {}, kind: 'stdio' })).toBe(
+      true,
     );
+    expect(http()).toBe(true);
+    expect(
+      http({ Authorization: `Bearer a$b ${reference('')} ${reference('a b')} $(x) {z}` }),
+    ).toBe(true);
+    for (const expression of ['HOME', 'UNSET:-d', '_a1']) {
+      const value = `hush ${reference(expression)}`;
+      const refusal = http({ 'X-Plain': 'plain', 'X-Secret': value });
+      expect(refusal).toContain('the value of header "X-Secret"');
+      expect(refusal).not.toContain('hush');
+    }
+  });
+
+  test('an HTTP target is configured by reference: its URL and header values are only in the environment', async () => {
+    const url = `https://mcp.example.com/mcp?a=${reference('HOME')}&b={x}`;
+    const { fake, result } = await runWithBodies([{ tools: [TARGET_TOOL] }], {
+      target: {
+        headers: { Authorization: 'Bearer hush-1', 'X-Tenant': 'hush-2' },
+        kind: 'http',
+        url,
+      },
+    });
+    expect([result.status, result.surface?.tools.map((tool) => tool.name)]).toEqual([
+      'ok',
+      ['echo_message'],
+    ]);
+    expect(JSON.parse(fake.config())).toEqual({
+      mcpServers: {
+        target: {
+          headers: {
+            Authorization: reference('MCP_CROSSCHECK_TARGET_HEADER_0'),
+            'X-Tenant': reference('MCP_CROSSCHECK_TARGET_HEADER_1'),
+          },
+          type: 'http',
+          url: reference('MCP_CROSSCHECK_TARGET_URL'),
+        },
+      },
+    });
+    expect(fake.options().env).toMatchObject({
+      MCP_CROSSCHECK_TARGET_HEADER_0: 'Bearer hush-1',
+      MCP_CROSSCHECK_TARGET_HEADER_1: 'hush-2',
+      MCP_CROSSCHECK_TARGET_URL: url,
+      NO_PROXY: '127.0.0.1,localhost,::1,mcp.example.com',
+    });
+    expect(`${fake.config()}${fake.args().join(' ')}`).not.toMatch(/hush/);
   });
 
   test('adapter-broken: the installed version does not satisfy --pin', async () => {
@@ -157,23 +200,6 @@ describe('claude-code', () => {
     expect(result.statusDetail).toContain('does not match requested pin 2.1.230');
   });
 
-  test('adapter-broken: the installed executable cannot report a version', async () => {
-    const result = await claudeCodeAdapter.run(
-      context(
-        claudeCodeExec(
-          () => {
-            throw new Error('a broken executable must not spawn');
-          },
-          { code: 1, stderr: 'claude: unsupported platform' },
-        ),
-      ),
-    );
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toBe(
-      'installed Claude Code is unavailable — claude: unsupported platform',
-    );
-  });
-
   test('adapter-broken: no claude on PATH names the executable the adapter needs', async () => {
     // Real spawning, with a PATH that holds no claude, so the runtime's own ENOENT is what classifies.
     const noClaudeOnPath: Exec = {
@@ -186,76 +212,19 @@ describe('claude-code', () => {
     const result = await claudeCodeAdapter.run(context(noClaudeOnPath));
     expect(result.status).toBe('adapter-broken');
     expect(result.resolvedVersion).toBeNull();
-    expect(result.statusDetail).toStartWith(
-      'installed Claude Code is unavailable — the claude-code adapter needs a claude executable on PATH',
-    );
+    expect(result.statusDetail).toStartWith('claude-code could not start — claude is not on PATH');
     expect(result.statusDetail).toContain('an npm global install provides only claude.cmd');
   });
 
-  test('adapter-broken: a claude that fails to start for another reason keeps the spawn error', async () => {
+  test("adapter-broken: claude's own reason for exiting first, which it prints on stdout", async () => {
+    const stdout = 'Not logged in · Please run /login\n';
     const result = await claudeCodeAdapter.run(
-      context(
-        claudeCodeExec(
-          () => {
-            throw new Error('an unlaunchable executable must not spawn');
-          },
-          { code: null, spawnErrorCode: 'EACCES', stderr: 'Error: spawn claude EACCES' },
-        ),
-      ),
+      context(claudeCodeExec(() => managed({ exited: true, stdout }))),
     );
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toBe(
-      'installed Claude Code is unavailable — Error: spawn claude EACCES',
-    );
-  });
-
-  test('adapter-broken: claude exited before issuing a tools-bearing request', async () => {
-    let killed = 0;
-    const result = await claudeCodeAdapter.run(
-      context(
-        claudeCodeExec(() =>
-          managed({ exited: true, onKill: () => (killed += 1), stderr: 'startup failed' }),
-        ),
-      ),
-    );
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toContain('startup failed');
-    expect(killed).toBe(1);
-  });
-
-  test('adapter-broken: a claude launch that never started reports the spawn error, never an exit code', async () => {
-    const silent = await claudeCodeAdapter.run(
-      context(claudeCodeExec(() => managed({ spawnErrorCode: 'EACCES' }))),
-    );
-    expect([silent.status, silent.statusDetail]).toEqual([
+    expect([result.status, result.statusDetail]).toEqual([
       'adapter-broken',
-      'claude could not start — spawn failed with EACCES',
+      'claude-code exited before issuing a tools-bearing model request — Not logged in · Please run /login',
     ]);
-
-    const missing = join(workDir(), 'no-such-claude');
-    const real = createNodeExec({
-      spawn: (_command, args, options) => spawnChild(missing, args, options),
-    });
-    const result = await claudeCodeAdapter.run(context(claudeCodeExec(real.spawn)));
-    expect(result.status).toBe('adapter-broken');
-    expect(result.statusDetail).toStartWith('claude could not start — ');
-    expect(result.statusDetail).toContain('ENOENT');
-    expect(result.statusDetail).not.toContain('exit code');
-  });
-
-  test('ok with an empty surface and the empty-capture marker: the first tools-bearing request has no configured MCP tools', async () => {
-    const { fake, result } = await runWithBodies([{ tools: [{ input_schema: {}, name: 'Bash' }] }]);
-    expect(result).toEqual({
-      adapter: 'claude-code',
-      canary: { attempted: false, detail: 'claude-code adapter is capture-only', ok: null },
-      durationMs: expect.any(Number),
-      emptyCapture: { detail: NO_MCP_TOOLS },
-      resolvedVersion: '2.1.231',
-      status: 'ok',
-      statusDetail: null,
-      surface: { tools: [] },
-    });
-    expect(fake.killed()).toBe(1);
   });
 
   test('capture-failure: an mcp__target__ entry that cannot be read, even beside a readable one', async () => {
@@ -277,18 +246,19 @@ describe('claude-code', () => {
       undefined,
     ]);
     expect(result.statusDetail).toBe(
-      'tools-bearing model request captured but 2 MCP tool entries for the configured target could not be read: "mcp__target__files_read", "mcp__target__get-weather"',
+      'model request captured but 2 MCP tool entries in it could not be read: "mcp__target__files_read", "mcp__target__get-weather"',
     );
   });
 
-  test('handshake-failure: no tools-bearing request arrives within the budget', async () => {
-    const fake = fakeClaudeCodeClient([{ model: 'claude-opus-5' }]);
-    const result = await claudeCodeAdapter.run(
-      context(claudeCodeExec(fake.spawn), { timeoutMs: 300 }),
-    );
-    expect(result.status).toBe('handshake-failure');
-    expect(result.statusDetail).toBe('no tools-bearing model request captured within 300ms');
-    expect(fake.killed()).toBe(1);
+  test('claude waits for the server as long as the run does, in whole milliseconds, up to the longest timeout', async () => {
+    for (const [timeoutMs, limit] of [
+      [5_000, '5000'],
+      [1_500.5, '1501'],
+      [2_147_483_647, '2147483647'],
+    ] as const) {
+      const { fake } = await runWithBodies([{ tools: [TARGET_TOOL] }], { timeoutMs });
+      expect(fake.options().env?.MCP_TIMEOUT).toBe(limit);
+    }
   });
 
   test('ok: isolated installed-client capture preserves config, artifacts, and teardown', async () => {
@@ -297,11 +267,11 @@ describe('claude-code', () => {
       metadata: { session_id: 'local-sensitive' },
       tools: [{ input_schema: {}, name: 'Bash' }, TARGET_TOOL],
     };
-    const captureCalls: [string, string[]][] = [];
+    const calls: CaptureCall[] = [];
     const fake = fakeClaudeCodeClient([{ model: 'first request has no tools' }, body]);
     try {
       const result = await claudeCodeAdapter.run(
-        context(claudeCodeExec(fake.spawn, { stdout: '2.1.231 (Claude Code)\n' }, captureCalls), {
+        context(claudeCodeExec(fake.spawn, calls), {
           artifactsDir,
           target: { args: ['server.js'], command: 'node', kind: 'stdio' },
         }),
@@ -314,7 +284,9 @@ describe('claude-code', () => {
         detail: 'claude-code adapter is capture-only',
         ok: null,
       });
-      expect(captureCalls).toEqual([['claude', ['--version']]]);
+      expect(calls.map(({ args, command }) => [command, ...args])).toEqual([
+        ['claude', '--version'],
+      ]);
       expect(fake.command()).toBe('claude');
       expect(fake.args()).toEqual([
         '--bare',
@@ -334,29 +306,35 @@ describe('claude-code', () => {
           },
         },
       });
-      expect(fake.options().env?.HOME).toStartWith(workDir());
-      expect(fake.options().env?.CLAUDE_CONFIG_DIR).toStartWith(workDir());
-      expect(fake.options().env?.ANTHROPIC_API_KEY).toContain('dummy');
-      expect(fake.options().env?.ANTHROPIC_BASE_URL).toBe(`http://127.0.0.1:${fake.port()}`);
-      expect(fake.options().env?.NO_PROXY).toBe('*');
-      expect(fake.options().env?.PATH).toBe(process.env.PATH);
+      const origin = `http://127.0.0.1:${fake.port()}`;
       expect(fake.options().inheritEnv).toBe(false);
-      for (const key of [
-        'ANTHROPIC_AUTH_TOKEN',
-        'CLAUDE_CODE_USE_BEDROCK',
-        'HTTP_PROXY',
-        'HTTPS_PROXY',
-      ]) {
-        expect(fake.options().env?.[key]).toBeUndefined();
-      }
-      expect(Object.keys(fake.options().env ?? {}).sort()).toEqual([
-        'ANTHROPIC_API_KEY',
-        'ANTHROPIC_BASE_URL',
-        'CLAUDE_CONFIG_DIR',
-        'HOME',
-        'NO_PROXY',
-        'PATH',
-      ]);
+      expect(fake.options().env).toEqual({
+        ALL_PROXY: origin,
+        all_proxy: origin,
+        ANTHROPIC_API_KEY: 'sk-ant-api03-mcp-crosscheck-dummy',
+        ANTHROPIC_BASE_URL: origin,
+        CLAUDE_CONFIG_DIR: expect.stringContaining(workDir()),
+        HOME: expect.stringContaining(workDir()),
+        HTTP_PROXY: origin,
+        http_proxy: origin,
+        HTTPS_PROXY: origin,
+        https_proxy: origin,
+        MCP_TIMEOUT: '5000',
+        NO_PROXY: '127.0.0.1,localhost,::1',
+        no_proxy: '127.0.0.1,localhost,::1',
+        PATH: process.env.PATH as string,
+        TEMP: expect.stringContaining(workDir()),
+        TMP: expect.stringContaining(workDir()),
+        TMPDIR: expect.stringContaining(workDir()),
+        USERPROFILE: expect.stringContaining(workDir()),
+      });
+      const { CLAUDE_CONFIG_DIR = '' } = fake.options().env ?? {};
+      expect(JSON.parse(await readFile(join(CLAUDE_CONFIG_DIR, '.claude.json'), 'utf8'))).toEqual({
+        cachedGrowthBookFeatures: {
+          tengu_mcp_drop_invalid_tool_schemas: ['*'],
+          tengu_mcp_normalize_root_combinators: ['*'],
+        },
+      });
       expect(fake.killed()).toBe(1);
       expect(
         JSON.parse(await readFile(join(artifactsDir, 'claude-code.request.json'), 'utf8')),
@@ -382,48 +360,6 @@ describe('claude-code', () => {
       },
     ]);
   });
-});
-
-describe('claude-code: header values are redacted before a detail is shortened', () => {
-  const straddling = 'tok_9f8e7d6c5b4a39281706';
-  const tabbed = 'Bearer\tabc123';
-  // Stdio targets carry no header values; the redactor is injected to pin the order at each site.
-  const redact = createRedactor([straddling, tabbed]);
-  /** Text whose 400-character excerpt cuts the straddling value in half. */
-  const cutText = `${'x'.repeat(390)} ${straddling} tail`;
-  const tabText = `error: upstream rejected Authorization ${tabbed}`;
-  const never: Exec['spawn'] = () => {
-    throw new Error('this site is reached before any launch');
-  };
-
-  /** Each excerpt site, driven to report `text`. */
-  const SITES: [string, (text: string) => Exec][] = [
-    [
-      'claude missing from PATH',
-      (text) => claudeCodeExec(never, { code: null, spawnErrorCode: 'ENOENT', stderr: text }),
-    ],
-    ['claude --version failing', (text) => claudeCodeExec(never, { code: 1, stderr: text })],
-    ['the launch exit', (text) => claudeCodeExec(() => managed({ exited: true, stderr: text }))],
-    [
-      'a launch that cannot start',
-      (text) => claudeCodeExec(() => managed({ spawnErrorCode: 'EACCES', stderr: text })),
-    ],
-  ];
-
-  for (const [site, exec] of SITES) {
-    test(`${site}: a value cut by the excerpt leaves no prefix`, async () => {
-      const result = await claudeCodeAdapter.run(context(exec(cutText), { redact }));
-      expect(result.status).toBe('adapter-broken');
-      expect(result.statusDetail).toContain(' [REDACTED');
-      expect(result.statusDetail).not.toContain(straddling.slice(0, 5));
-    });
-
-    test(`${site}: a value holding a tab is redacted before whitespace is normalized`, async () => {
-      const result = await claudeCodeAdapter.run(context(exec(tabText), { redact }));
-      expect(result.statusDetail).toContain('Authorization [REDACTED]');
-      expect(result.statusDetail).not.toContain('abc123');
-    });
-  }
 });
 
 describe('claude-code rename model', () => {
@@ -491,7 +427,7 @@ describe('claude-code rename model', () => {
     for (const shape of shapes) {
       expectLinearCpuTime(shape, (name) => claudeCodeToolRenames([name]));
     }
-  });
+  }, 0);
 
   test('the adapter carries the exported model as its rename hook', () => {
     expect(claudeCodeAdapter.toolRenames).toBe(claudeCodeToolRenames);

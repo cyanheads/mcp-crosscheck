@@ -12,8 +12,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ErrorReport, RunReport } from '../../src/types.js';
-import { spawnManaged } from '../../src/util/exec.js';
-import { getFreePort, waitForReady } from '../../src/util/net.js';
+import { getFreePort } from '../../src/util/net.js';
 import { VERSION } from '../../src/version.js';
 import {
   CANARY_FLAG,
@@ -25,7 +24,7 @@ import {
   NESTED_CANARY,
   REPO_ROOT,
   runCli,
-  TIMEOUT_MS,
+  startHttpFixture,
   UNREACHABLE_URL,
 } from './harness.js';
 
@@ -34,7 +33,11 @@ describe('CLI process lane', () => {
     const result = await runCli(['--help']);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('mcp-crosscheck [flags]');
-    expect(result.stdout).toContain('claude-code');
+    const adapters = /--adapters <a,b,c> +(Adapters: [^.]+\.)/.exec(result.stdout)?.[1];
+    expect(adapters?.replace(/\s+/g, ' ')).toBe(
+      'Adapters: inspector, mcpo, codex, claude-code, gemini, opencode, crush, copilot, goose.',
+    );
+    expect(result.stdout).toContain(' Default: inspector,mcpo.');
   });
 
   test('--help names every artifact file and marks --env stdio only', async () => {
@@ -45,6 +48,7 @@ describe('CLI process lane', () => {
       'mcpo.openapi.json',
       'codex.request.json',
       'claude-code.request.json',
+      'goose.request.json',
     ]) {
       expect(stdout).toContain(file);
     }
@@ -67,7 +71,7 @@ describe('CLI process lane', () => {
 
   const STDIO = ['--', 'node', 'server.js'];
   const UNKNOWN_ADAPTER = (name: string) =>
-    `unknown adapter "${name}" — known adapters: inspector, mcpo, codex, claude-code`;
+    `unknown adapter "${name}" — known adapters: inspector, mcpo, codex, claude-code, gemini, opencode, crush, copilot, goose`;
   const TIMEOUT_USAGE = (raw: string) =>
     `--timeout must be a number of seconds from 0.001 to 2147483.647 (about 24.8 days), got: ${raw}`;
   const URL_USAGE = 'target URL must be an http: or https: URL, got: ';
@@ -291,26 +295,13 @@ describe('CLI process lane', () => {
     });
 
     test('a ground-truth failure prints a runtime error document without header values', async () => {
-      const port = await getFreePort();
       const secret = 'json-error-secret';
-      const proc = spawnManaged(process.execPath, [FIXTURE_SERVER], {
-        env: {
-          MCP_HTTP_PORT: String(port),
-          MCP_REJECT_HEADER: '1',
-          MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
-          MCP_REQUIRED_HEADER_VALUE: secret,
-          MCP_TRANSPORT_TYPE: 'http',
-        },
+      const fixture = await startHttpFixture({
+        MCP_REJECT_HEADER: '1',
+        MCP_REQUIRED_HEADER_NAME: 'X-Fixture-Auth',
+        MCP_REQUIRED_HEADER_VALUE: secret,
       });
       try {
-        const failure = await waitForReady({
-          failFast: () =>
-            proc.hasExited() ? `fixture server exited — ${proc.stderrTail()}` : null,
-          intervalMs: 50,
-          probe: () => Promise.resolve(proc.stderrTail().includes('streamable-http on')),
-          timeoutMs: TIMEOUT_MS,
-        });
-        if (failure !== null) throw new Error(failure);
         const result = await runCli([
           '--json',
           '--adapters',
@@ -318,7 +309,7 @@ describe('CLI process lane', () => {
           '--header',
           `X-Fixture-Auth: ${secret}`,
           '--http',
-          `http://127.0.0.1:${port}/mcp`,
+          fixture.url,
         ]);
         expect(result.code).toBe(1);
         const document = errorDocument(result.stdout);
@@ -328,7 +319,7 @@ describe('CLI process lane', () => {
         expect(result.stdout).not.toContain(secret);
         expect(result.stderr).not.toContain(secret);
       } finally {
-        proc.kill();
+        fixture.stop();
       }
     }, 30_000);
 
@@ -413,10 +404,21 @@ describe('CLI process lane', () => {
     }
   }, 30_000);
 
-  test('exits 2 when claude-code is selected for an HTTP target', async () => {
-    const result = await runCli(['--adapters', 'claude-code', '--http', 'http://127.0.0.1:1/mcp']);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('claude-code adapter supports stdio targets only');
+  /** Text Claude Code replaces with the value of `HOME` in a header it is configured with. */
+  const EXPANDED = `\${${'HOME'}}`;
+
+  test('exits 2 for a target the selected adapter refuses, before connecting to it', async () => {
+    const result = await runCli([
+      '--adapters',
+      'claude-code',
+      '--header',
+      `X-Secret: hush ${EXPANDED}`,
+      '--http',
+      UNREACHABLE_URL,
+    ]);
+    expect([result.code, result.stdout]).toEqual([2, '']);
+    expect(result.stderr).toContain('adapter "claude-code": the value of header "X-Secret"');
+    expect(result.stderr).not.toContain('hush');
   });
 
   test('validates repeatable HTTP headers without echoing supplied values', async () => {
@@ -476,6 +478,8 @@ describe('CLI process lane', () => {
         '--baseline',
         join(dir, 'nested', '..', 'report.json'),
         '--update-baseline',
+        '--header',
+        `X-Refused: ${EXPANDED}`,
         '--http',
         'http://127.0.0.1:1/mcp',
       ]);
@@ -483,7 +487,7 @@ describe('CLI process lane', () => {
       expect(result.stderr).toContain('baseline');
       expect(result.stderr).toContain('report.json');
       expect(result.stderr).toContain('artifact');
-      expect(result.stderr).not.toContain('supports stdio targets only');
+      expect(result.stderr).not.toContain('X-Refused');
     } finally {
       await rm(dir, { force: true, recursive: true });
     }

@@ -2677,10 +2677,10 @@ describe('buildFindings', () => {
 });
 
 describe('empty capture pairing', () => {
-  /** The detail each capture-only adapter has always reported for a capture with no MCP tools. */
+  /** The detail each capture-only adapter reports for a capture with no MCP tools. */
   const NO_MCP_TOOLS = {
     'claude-code':
-      'tools-bearing model request captured but it carried no MCP tools for the configured target',
+      'model request captured but it carried no MCP tools — the server may have failed to start under claude-code',
     codex:
       'model request captured but it carried no MCP tools — the server may have failed to start under codex',
   } as const;

@@ -52,17 +52,41 @@ const CallToolOutput = z.object({
   isError: z.boolean().optional(),
 });
 
-/** The client's argv up to `--method`; `spec` is the one package spec the run spawns. */
-function baseArgs(ctx: AdapterContext, spec: string): string[] {
+/** First release line with the flags this adapter needs: `--tool-args-json`, `--connect-timeout`. */
+const CURRENT_CLI_MAJOR = 2;
+
+/** Whether the run's release has the 2.x flags. An unresolved version means latest, which does. */
+function hasCurrentFlags(resolvedVersion: string | null): boolean {
+  const major = Number(resolvedVersion?.split('.')[0]);
+  return !Number.isInteger(major) || major >= CURRENT_CLI_MAJOR;
+}
+
+/**
+ * The client's argv up to `--method`; `spec` is the one package spec the run
+ * spawns. 2.x gives a server 15 s to connect unless told otherwise, so `0`
+ * turns that limit off and leaves the wait to `--timeout`. Its SDK still ends
+ * `initialize` at 60 s, which no flag reaches.
+ */
+function baseArgs(ctx: AdapterContext, spec: string, resolvedVersion: string | null): string[] {
   const { target } = ctx;
+  const timeoutFlags = hasCurrentFlags(resolvedVersion) ? ['--connect-timeout', '0'] : [];
   if (target.kind === 'http') {
     const headerFlags = Object.entries(target.headers ?? {}).flatMap(([name, value]) => [
       '--header',
       `${name}: ${value}`,
     ]);
-    return ['-y', spec, '--cli', target.url, '--transport', 'http', ...headerFlags];
+    return [
+      '-y',
+      spec,
+      '--cli',
+      target.url,
+      '--transport',
+      'http',
+      ...headerFlags,
+      ...timeoutFlags,
+    ];
   }
-  return ['-y', spec, '--cli', target.command, ...target.args];
+  return ['-y', spec, '--cli', target.command, ...target.args, ...timeoutFlags];
 }
 
 function parseJsonLoose(stdout: string): unknown {
@@ -114,24 +138,17 @@ function exitDetail(ctx: AdapterContext, result: ExecResult): string {
   return excerpt(ctx.redact(result.stderr === '' ? result.stdout : result.stderr));
 }
 
-/** First release carrying `--tool-args-json`, which passes argument values verbatim. */
-const TOOL_ARGS_JSON_MAJOR = 2;
-
 /**
  * Canary flags for the resolved client, or null when it cannot express these
  * arguments. Before 2.0.0 the only encoding is `--tool-arg key=value`, whose
  * value side is text: a non-string argument has no faithful spelling there, and
- * an empty one has nothing to spell. An unresolved version means latest, which
- * carries the flag.
+ * an empty one has nothing to spell.
  */
 function canaryArgFlags(
   args: Record<string, unknown>,
   resolvedVersion: string | null,
 ): string[] | null {
-  const major = Number(resolvedVersion?.split('.')[0]);
-  if (!Number.isInteger(major) || major >= TOOL_ARGS_JSON_MAJOR) {
-    return ['--tool-args-json', JSON.stringify(args)];
-  }
+  if (hasCurrentFlags(resolvedVersion)) return ['--tool-args-json', JSON.stringify(args)];
   const flags: string[] = [];
   for (const [key, value] of Object.entries(args)) {
     if (typeof value !== 'string' || value === '') return null;
@@ -158,7 +175,14 @@ async function runCanary(
   }
   const result = await exec.capture(
     'npx',
-    [...baseArgs(ctx, spec), '--method', 'tools/call', '--tool-name', ctx.canary.tool, ...argFlags],
+    [
+      ...baseArgs(ctx, spec, resolvedVersion),
+      '--method',
+      'tools/call',
+      '--tool-name',
+      ctx.canary.tool,
+      ...argFlags,
+    ],
     { cwd: ctx.workDir, signal: ctx.signal, timeoutMs: ctx.timeoutMs },
   );
   const failed = (detail: string): CanaryOutcome => ({ attempted: true, detail, ok: false });
@@ -189,11 +213,11 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
   const spec = `${PACKAGE}@${resolvedVersion ?? 'latest'}`;
   ctx.log(`inspector: running ${spec}, listing tools`);
 
-  const result = await exec.capture('npx', [...baseArgs(ctx, spec), '--method', 'tools/list'], {
-    cwd: ctx.workDir,
-    signal: ctx.signal,
-    timeoutMs: ctx.timeoutMs,
-  });
+  const result = await exec.capture(
+    'npx',
+    [...baseArgs(ctx, spec, resolvedVersion), '--method', 'tools/list'],
+    { cwd: ctx.workDir, signal: ctx.signal, timeoutMs: ctx.timeoutMs },
+  );
 
   const finish = (partial: Omit<AdapterRunResult, 'adapter' | 'durationMs' | 'resolvedVersion'>) =>
     ({

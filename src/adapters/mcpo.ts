@@ -32,6 +32,9 @@ import { type ChildExit, excerpt, nodeExec } from '../util/exec.js';
 import { type FetchJsonResult, fetchJson, getFreePort, waitForReady } from '../util/net.js';
 import { pypiLatestVersion } from '../util/versions.js';
 
+/** The raw capture this adapter saves in the artifacts directory. */
+const ARTIFACT = 'mcpo.openapi.json';
+
 /** A `uvx --with` requirement older mcpo releases run under unless a caller entry names the same package. */
 interface DefaultConstraint {
   /** The package's PEP 503 normalized name. */
@@ -290,10 +293,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
     }
 
     if (ctx.artifactsDir !== null) {
-      await writeFile(
-        join(ctx.artifactsDir, 'mcpo.openapi.json'),
-        JSON.stringify(response.body, null, 2),
-      );
+      await writeFile(join(ctx.artifactsDir, ARTIFACT), JSON.stringify(response.body, null, 2));
     }
 
     const canary = await runCanary(ctx, port);
@@ -314,6 +314,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
 
 /** mcpo (open-webui) — OpenAPI proxy rendering, stdio and streamable-http. */
 export const mcpoAdapter: Adapter = {
+  artifact: ARTIFACT,
   name: 'mcpo',
   optIn: false,
   run,

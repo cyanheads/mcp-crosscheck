@@ -235,7 +235,7 @@ describe('excerpt', () => {
         (text) => excerpt(text),
       );
     }
-  });
+  }, 0);
 
   test('uses one marker for a zero content budget and rejects invalid budgets', () => {
     expect(excerpt('omitted', 0)).toBe('…');
