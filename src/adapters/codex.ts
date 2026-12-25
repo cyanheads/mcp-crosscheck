@@ -296,11 +296,12 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
 
   const pin = ctx.pins.codex;
   const registryVersion =
-    pin === undefined ? await npmLatestVersion(PACKAGE, ctx.workDir, exec) : null;
+    pin === undefined ? await npmLatestVersion(PACKAGE, ctx.workDir, exec, ctx.signal) : null;
   const spec = `${PACKAGE}@${pin ?? registryVersion ?? 'latest'}`;
   // The run's one install: the prime fetches `spec` into the caller's npm cache, where the launch finds it.
   const prime = await exec.capture('npx', ['-y', spec, '--version'], {
     cwd: ctx.workDir,
+    signal: ctx.signal,
     timeoutMs: Math.min(ctx.timeoutMs, 180_000),
   });
   const resolvedVersion =
@@ -321,6 +322,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
   }
   const cache = await exec.capture('npm', ['config', 'get', 'cache'], {
     cwd: ctx.workDir,
+    signal: ctx.signal,
     timeoutMs: Math.min(ctx.timeoutMs, 30_000),
   });
   const npmCache = cache.stdout.trim();
@@ -366,6 +368,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
           npm_config_cache: npmCache,
         },
         inheritEnv: false,
+        signal: ctx.signal,
       });
     },
     reply: () => ({ body: '{}', status: 200 }),

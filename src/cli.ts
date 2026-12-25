@@ -2,10 +2,12 @@
 /**
  * @file src/cli.ts
  * CLI entry: argument parsing, progress on stderr, report on stdout.
- * Exit codes: 0 = pass, 1 = failures (or fatal error), 2 = usage error.
+ * Exit codes: 0 = pass, 1 = failures (or fatal error), 2 = usage error. A run
+ * interrupted by SIGINT, SIGTERM, or SIGHUP cleans up, then ends by that signal.
  * With `--json`, every run writes exactly one JSON document to stdout.
  */
 import { writeFile } from 'node:fs/promises';
+import { constants } from 'node:os';
 import { join } from 'node:path';
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
 
@@ -13,8 +15,13 @@ import { DEFAULT_ADAPTERS, isAdapterName } from './adapters/index.js';
 import { parseHttpHeaders } from './cli-args.js';
 import { createRedactor } from './redact.js';
 import { renderHumanReport, toJsonError, toJsonReport } from './report.js';
-import { CrosscheckUsageError, MAX_TIMEOUT_MS, runCrosscheck } from './run.js';
-import type { AdapterName, CanarySpec, TargetSpec } from './types.js';
+import {
+  type CrosscheckOptions,
+  CrosscheckUsageError,
+  MAX_TIMEOUT_MS,
+  runCrosscheck,
+} from './run.js';
+import type { AdapterName, CanarySpec, RunReport, TargetSpec } from './types.js';
 import { VERSION } from './version.js';
 
 const USAGE = `mcp-crosscheck v${VERSION}
@@ -39,8 +46,8 @@ Flags:
   --pin <name=version> Pin an adapter version (repeatable), e.g. --pin mcpo=0.0.20.
                        claude-code requires the installed version to match its pin.
   --mcpo-with <spec>   Extra uvx --with dependency constraint for mcpo (repeatable).
-                       mcpo runs with mcp<2 and fastapi<0.145 by default; an entry
-                       naming either package replaces that default.
+                       mcpo 0.0.20 and older also run with mcp<2 and fastapi<0.145;
+                       an entry naming either package replaces that default.
   --artifacts <dir>    Save the report and raw captures: report.json, ground-truth.json,
                        mcpo.openapi.json, codex.request.json, claude-code.request.json.
   --timeout <seconds>  Per-stage timeout, 0.001 to ${MAX_TIMEOUT_MS / 1000}. Default: 120.
@@ -51,7 +58,10 @@ Flags:
   -h, --help           This help.
   -V, --version        Print version.
 
-Exit codes: 0 pass · 1 failures · 2 usage error.`;
+Exit codes: 0 pass · 1 failures · 2 usage error.
+Ctrl-C, SIGTERM, or a closed terminal (SIGHUP) stops the running client, removes
+the run's scratch files, and ends with the signal's own status (130, 143, 129).
+Another one more than a second later ends at once.`;
 
 const OPTIONS = {
   adapters: { type: 'string' },
@@ -158,7 +168,90 @@ function parseTimeoutMs(raw: string | undefined): number {
   return Math.round(milliseconds);
 }
 
-async function main(args: string[]): Promise<number> {
+/**
+ * The signals that interrupt a run. SIGHUP is a closed terminal or a dropped
+ * SSH session. `nohup` gives no reason to leave it alone: Node resets the
+ * ignore it sets, so SIGHUP ends this process whether or not it is handled.
+ */
+const INTERRUPTS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
+
+/**
+ * How long after the first interrupt signal another still counts as that one.
+ * One Ctrl-C reaches a CLI started by `npx` twice: from the terminal, and from
+ * npm, which forwards the signal it received too.
+ */
+const SAME_INTERRUPT_MS = 1_000;
+
+/** Why an interrupted run ended. */
+class RunInterrupted extends Error {
+  readonly signal: NodeJS.Signals;
+  constructor(signal: NodeJS.Signals) {
+    super(`interrupted by ${signal}`);
+    this.signal = signal;
+  }
+}
+
+/** Progress goes to stderr, so stdout carries only the report. */
+function log(line: string): void {
+  console.error(`[crosscheck] ${line}`);
+}
+
+/**
+ * Run the crosscheck, aborting it on the first interrupt signal, which rejects
+ * with `RunInterrupted` once the run has cleaned up, even one already past its
+ * last client. Clients run in process groups of their own, so a terminal's
+ * Ctrl-C never reaches them directly. The handlers go `SAME_INTERRUPT_MS`
+ * after the first signal, which leaves a later one its default: ending the
+ * process at once.
+ */
+async function runInterruptibly(options: CrosscheckOptions): Promise<RunReport> {
+  const controller = new AbortController();
+  const release = () => {
+    for (const signal of INTERRUPTS) process.off(signal, interrupt);
+  };
+  const interrupt = (signal: NodeJS.Signals) => {
+    if (controller.signal.aborted) return;
+    log(`${signal} received — stopping the run and cleaning up`);
+    controller.abort(new RunInterrupted(signal));
+    setTimeout(release, SAME_INTERRUPT_MS).unref();
+  };
+  for (const signal of INTERRUPTS) process.on(signal, interrupt);
+  try {
+    const report = await runCrosscheck({ ...options, signal: controller.signal });
+    controller.signal.throwIfAborted();
+    return report;
+  } finally {
+    // An interrupted run's stay until `endProcess`, so a repeat can't cut its report short.
+    if (!controller.signal.aborted) release();
+  }
+}
+
+/**
+ * End the process by an exit code, or by the signal that interrupted the run,
+ * once stdout and stderr have drained. Waiting for the event loop to empty
+ * instead could take forever: a process that a stdio target leaves behind holds
+ * ground truth's pipes open for as long as it lives. The signal is raised again
+ * because a shell loop stops on a command that died of Ctrl-C, but carries on
+ * past one that merely exited 130. Windows has no such end (raising a signal
+ * there is an unconditional kill), so the code stands.
+ */
+async function endProcess(end: number | NodeJS.Signals): Promise<void> {
+  await Promise.all(
+    [process.stdout, process.stderr].map(
+      (stream) => new Promise<void>((resolve) => stream.write('', () => resolve())),
+    ),
+  );
+  if (typeof end === 'number') process.exit(end);
+  const code = 128 + constants.signals[end];
+  if (process.platform === 'win32') process.exit(code);
+  // The code stands in until the signal is delivered.
+  process.exitCode = code;
+  process.removeAllListeners(end);
+  process.kill(process.pid, end);
+}
+
+/** Run the CLI. Resolves with its exit code, or with the signal that interrupted the run. */
+async function main(args: string[]): Promise<number | NodeJS.Signals> {
   const json = jsonRequested(args);
   let redact = (text: string) => text;
   try {
@@ -224,12 +317,12 @@ async function main(args: string[]): Promise<number> {
     }
 
     const timeoutMs = parseTimeoutMs(values.timeout);
-    const report = await runCrosscheck({
+    const report = await runInterruptibly({
       adapters: values.adapters === undefined ? DEFAULT_ADAPTERS : parseAdapters(values.adapters),
       artifactsDir: values.artifacts ?? null,
       baselinePath: values.baseline ?? null,
       canary: values.canary === undefined ? null : parseCanary(values.canary),
-      log: (line) => console.error(`[crosscheck] ${line}`),
+      log,
       mcpoWith: values['mcpo-with'] ?? [],
       pins,
       target,
@@ -247,8 +340,11 @@ async function main(args: string[]): Promise<number> {
     const message = redact(error instanceof Error ? error.message : String(error));
     console.error(`mcp-crosscheck: ${message}`);
     if (json) console.log(toJsonError(usage ? 'usage' : 'runtime', message));
+    if (error instanceof RunInterrupted) return error.signal;
     return usage ? 2 : 1;
   }
 }
 
-process.exitCode = await main(process.argv.slice(2));
+// A reader that goes away, such as `| head` or a `tee` ended by the same Ctrl-C, must not crash a run before it cleans up.
+for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});
+await endProcess(await main(process.argv.slice(2)));

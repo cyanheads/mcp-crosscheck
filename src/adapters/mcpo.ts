@@ -32,7 +32,7 @@ import { type ChildExit, excerpt, nodeExec } from '../util/exec.js';
 import { type FetchJsonResult, fetchJson, getFreePort, waitForReady } from '../util/net.js';
 import { pypiLatestVersion } from '../util/versions.js';
 
-/** A `uvx --with` requirement mcpo runs under unless a caller entry names the same package. */
+/** A `uvx --with` requirement older mcpo releases run under unless a caller entry names the same package. */
 interface DefaultConstraint {
   /** The package's PEP 503 normalized name. */
   name: string;
@@ -51,12 +51,20 @@ const MCP_BELOW_2: DefaultConstraint = { name: 'mcp', requirement: 'mcp<2' };
  */
 const FASTAPI_BELOW_0_145: DefaultConstraint = { name: 'fastapi', requirement: 'fastapi<0.145' };
 
-/**
- * mcpo 0.0.20 declares `mcp` and `fastapi` with no upper bound, so an
- * unconstrained resolve breaks every run. Each default goes once a mcpo
- * release imports against current releases of its package.
- */
 const DEFAULT_CONSTRAINTS = [MCP_BELOW_2, FASTAPI_BELOW_0_145];
+
+/**
+ * The last mcpo release, as the N of its 0.0.N, that needs the defaults: it
+ * declares `mcp` and `fastapi` with no upper bound, so an unconstrained resolve
+ * breaks every run. 0.0.21 declares `mcp<2` itself and runs on current FastAPI.
+ */
+const LAST_UNCAPPED_RELEASE = 20;
+
+/** Whether `version` is 0.0.20 or older; null, which spawns `mcpo@latest`, is not. */
+function needsDefaults(version: string | null): boolean {
+  const release = /^v?0\.0\.(\d+)/.exec(version ?? '')?.[1];
+  return release !== undefined && Number(release) <= LAST_UNCAPPED_RELEASE;
+}
 
 /**
  * A PEP 508 requirement's project name, PEP 503 normalized (`MCP`, `mcp[cli]`
@@ -68,11 +76,12 @@ function requirementName(requirement: string): string | null {
 }
 
 /**
- * The defaults no `--mcpo-with` entry replaces. An entry replaces the default
- * for its own package only, since two constraints on one package would
- * intersect.
+ * The defaults `version` needs and no `--mcpo-with` entry replaces. An entry
+ * replaces the default for its own package only, since two constraints on one
+ * package would intersect.
  */
-function defaultsInForce(mcpoWith: readonly string[]): string[] {
+function defaultsInForce(version: string | null, mcpoWith: readonly string[]): string[] {
+  if (!needsDefaults(version)) return [];
   const named = new Set(mcpoWith.map(requirementName));
   return DEFAULT_CONSTRAINTS.filter(({ name }) => !named.has(name)).map(
     ({ requirement }) => requirement,
@@ -153,7 +162,21 @@ function toolFromPath(path: string, item: unknown, doc: unknown): RenderedTool |
 /** The pin, or latest from PyPI; null when the lookup fails, and the run spawns `mcpo@latest`. */
 function resolveVersion(ctx: AdapterContext): Promise<string | null> {
   const pin = ctx.pins.mcpo;
-  return pin === undefined ? pypiLatestVersion('mcpo') : Promise.resolve(pin);
+  return pin === undefined ? pypiLatestVersion('mcpo', ctx.signal) : Promise.resolve(pin);
+}
+
+/**
+ * Where asyncio starts reporting the `SystemExit(3)` uvicorn raises once a
+ * startup has failed. Its traceback is uvicorn's own way out; the error that
+ * failed the startup is printed above it.
+ */
+const STARTUP_EXIT_REPORT =
+  /^.*Task exception was never retrieved\r?\nfuture: .* exception=SystemExit\(/m;
+
+/** The proxy's stderr up to the report of its own exit after a failed startup. */
+function withoutExitReport(stderr: string): string {
+  const start = stderr.search(STARTUP_EXIT_REPORT);
+  return start === -1 ? stderr : stderr.slice(0, start);
 }
 
 /** Why the proxy exited before serving, from how it ended and what it printed. */
@@ -166,7 +189,7 @@ function exitedDetail(ctx: AdapterContext, exit: ChildExit, stderr: string): str
   }
   return stderr.trim() === ''
     ? `mcpo exited before becoming ready with exit code ${exit.code}`
-    : excerpt(ctx.redact(`mcpo exited before becoming ready — ${stderr}`));
+    : excerpt(ctx.redact(`mcpo exited before becoming ready — ${withoutExitReport(stderr)}`));
 }
 
 async function runCanary(ctx: AdapterContext, port: number): Promise<CanaryOutcome | null> {
@@ -202,7 +225,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
   const resolvedVersion = await resolveVersion(ctx);
   const spec = `mcpo@${resolvedVersion ?? 'latest'}`;
   const port = await getFreePort();
-  const defaults = defaultsInForce(ctx.mcpoWith);
+  const defaults = defaultsInForce(resolvedVersion, ctx.mcpoWith);
   if (defaults.length > 0) {
     ctx.log(
       `mcpo: default constraints ${defaults.join(', ')} (a --mcpo-with entry for the same package replaces its default)`,
@@ -210,7 +233,10 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
   }
   ctx.log(`mcpo: running ${spec}, proxy on :${port}`);
 
-  const proc = exec.spawn('uvx', uvxArgs(ctx, spec, defaults, port), { cwd: ctx.workDir });
+  const proc = exec.spawn('uvx', uvxArgs(ctx, spec, defaults, port), {
+    cwd: ctx.workDir,
+    signal: ctx.signal,
+  });
 
   const finish = (partial: Omit<AdapterRunResult, 'adapter' | 'durationMs' | 'resolvedVersion'>) =>
     ({

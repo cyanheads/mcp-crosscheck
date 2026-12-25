@@ -1,8 +1,8 @@
 /**
  * @file src/adapters/mcpo.test.ts
- * mcpo adapter tests: the OpenAPI parser against a real mcpo 0.0.20
- * openapi.json captured 2026-08-09, and status classification and argv shape
- * driven through a fake `uvx mcpo` that serves a document on the port it is
+ * mcpo adapter tests: the OpenAPI parser against a real openapi.json from mcpo
+ * 0.0.20 (captured 2026-08-09) and from 0.0.23 (2026-12-25), and status
+ * classification and argv shape driven through a fake `uvx mcpo` that serves a document on the port it is
  * told to use (the adapter's readiness polling stays real). The PyPI lookup an
  * unpinned run makes is answered by a `fetch` stub; no test reaches a registry.
  */
@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import {
   EXAMPLE_TOOLS,
   exampleGroundTruth,
+  FIXTURE_GROUND_TRUTH,
   loadFixture,
 } from '../../tests/helpers/captured-fixtures.js';
 import {
@@ -46,7 +47,7 @@ describe('surfaceFromOpenApiDoc', () => {
     expect(echo?.requiredNames).toContain('message');
   });
 
-  test('mcpo strips enum and numeric bounds (recorded as info by the engine)', () => {
+  test('mcpo 0.0.20 strips enum and numeric bounds (recorded as info by the engine)', () => {
     const echo = surface?.tools.find((tool) => tool.name === 'template_echo_message');
     const mode = echo?.properties.find((property) => property.name === 'mode');
     expect(mode?.constraints.enum).toBeUndefined();
@@ -112,6 +113,37 @@ describe('surfaceFromOpenApiDoc', () => {
   });
 });
 
+describe('surfaceFromOpenApiDoc: mcpo 0.0.23 and the bundled fixture', () => {
+  const surface = surfaceFromOpenApiDoc(loadFixture('mcpo-0.0.23-openapi.json'));
+  const propertiesOf = (name: string) =>
+    surface?.tools.find((tool) => tool.name === name)?.properties;
+
+  test('every advertised constraint survives, nested ones included', () => {
+    const echo = Object.fromEntries(
+      (propertiesOf('echo_message') ?? []).map(({ constraints, name }) => [name, constraints]),
+    );
+    expect(echo).toEqual({
+      message: { maxLength: 200, minLength: 1 },
+      mode: { enum: ['standard', 'uppercase'] },
+      repeat: { maximum: 5, minimum: 1 },
+    });
+    const config = propertiesOf('nested_config')?.[0]?.children;
+    const transport = config?.find((property) => property.name === 'transport');
+    expect(config?.find((property) => property.name === 'tags')?.constraints.maxItems).toBe(5);
+    expect(
+      transport?.children?.find((property) => property.name === 'timeoutMs')?.constraints.minimum,
+    ).toBe(1);
+  });
+
+  test('root unions are the only drift left', () => {
+    const findings = compareSurface(FIXTURE_GROUND_TRUTH, surface ?? { tools: [] });
+    expect(findings.map(({ path, rule, severity }) => ({ path, rule, severity }))).toEqual([
+      { path: 'union_modes', rule: 'anyof-ignored', severity: 'info' },
+      { path: 'branch_only_fields', rule: 'empty-request-body', severity: 'fail' },
+    ]);
+  });
+});
+
 const OPENAPI_DOC = JSON.stringify({
   paths: {
     '/echo_message': {
@@ -171,12 +203,12 @@ function openApiSpawn(document: string, calls?: string[][], proxy: FakeProxy = {
  * non-null result) never leaves the process; any other goes out unchanged.
  */
 async function withFetch<T>(
-  intercept: (url: string) => Promise<Response> | null,
+  intercept: (url: string, init?: Parameters<typeof fetch>[1]) => Promise<Response> | null,
   run: () => Promise<T>,
 ): Promise<T> {
   const original = globalThis.fetch;
   const routed = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-    intercept(input instanceof Request ? input.url : String(input)) ?? original(input, init);
+    intercept(input instanceof Request ? input.url : String(input), init) ?? original(input, init);
   const spy = spyOn(globalThis, 'fetch').mockImplementation(
     Object.assign(routed, { preconnect: original.preconnect }),
   );
@@ -293,6 +325,36 @@ describe('mcpo', () => {
     expect(result.statusDetail).toBe('mcpo exited before becoming ready with exit code 1');
   });
 
+  test('adapter-broken: a failed startup reports its cause, not the exit uvicorn raises after it', async () => {
+    const frames = Array.from(
+      { length: 6 },
+      (_, index) =>
+        `  File "/venv/lib/python3.14/site-packages/mcpo/main.py", line ${100 + index}, in lifespan`,
+    );
+    const stderr = [
+      '2026-12-25 04:31:27,435 - INFO - Uvicorn server starting...',
+      'INFO:     Waiting for application startup.',
+      'ERROR:    Traceback (most recent call last):',
+      ...frames,
+      'AssertionError: Custom field not found',
+      '',
+      'ERROR:    Application startup failed. Exiting.',
+      '2026-12-25 04:31:28,677 - INFO - Server shutdown complete',
+      '2026-12-25 04:31:28,807 - ERROR - Task exception was never retrieved',
+      "future: <Task finished name='Task-2' coro=<Server.serve() done, defined at /venv/lib/python3.14/site-packages/uvicorn/server.py:89> exception=SystemExit(3)>",
+      'Traceback (most recent call last):',
+      ...frames,
+      'SystemExit: 3',
+    ].join('\n');
+    const result = await mcpoAdapter.run(
+      context(spawnExec(() => managed({ exited: true, stderr }))),
+    );
+    expect(result.status).toBe('adapter-broken');
+    expect(result.statusDetail).toEndWith(
+      ', in lifespan AssertionError: Custom field not found ERROR: Application startup failed. Exiting.…',
+    );
+  });
+
   test('unpinned: latest resolves once from PyPI and the spawn carries exactly that release', async () => {
     const calls: string[][] = [];
     const { lookups, result } = await withPypi(
@@ -326,20 +388,68 @@ describe('mcpo', () => {
       expect(calls.map((args) => args.filter((arg) => arg.startsWith('mcpo')))).toEqual([
         ['mcpo@latest'],
       ]);
+      expect(withFlags(calls[0] ?? [])).toEqual([]);
     }
   });
 
-  test('default constraints ride every run and the log names them', async () => {
-    const calls: string[][] = [];
-    const logs: string[] = [];
-    await mcpoAdapter.run(
-      context(spawnExec(openApiSpawn(OPENAPI_DOC, calls)), { log: (line) => logs.push(line) }),
+  test('an abort during the PyPI lookup ends the run with its reason instead of falling back to latest', async () => {
+    const reason = new Error('interrupted');
+    const controller = new AbortController();
+    const run = withFetch(
+      (url, init) => {
+        if (!url.startsWith('https://pypi.org/')) return null;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          controller.abort(reason);
+        });
+      },
+      () =>
+        mcpoAdapter.run(
+          context(
+            spawnExec(() => {
+              throw new Error('nothing should start after the abort');
+            }),
+            { pins: {}, signal: controller.signal },
+          ),
+        ),
     );
-    expect(withFlags(calls[0] ?? [])).toEqual(['--with', 'mcp<2', '--with', 'fastapi<0.145']);
-    expect(calls[0]).toContain('mcpo@0.0.20');
-    const named = logs.filter((line) => line.includes('mcp<2'));
-    expect(named).toHaveLength(1);
-    expect(named[0]).toContain('fastapi<0.145');
+    await expect(run).rejects.toBe(reason);
+  });
+
+  test('default constraints ride a run of 0.0.20 or older, and the log names them', async () => {
+    for (const version of ['0.0.20', 'v0.0.20', '0.0.9', '0.0.1.dev2']) {
+      const calls: string[][] = [];
+      const logs: string[] = [];
+      await mcpoAdapter.run(
+        context(spawnExec(openApiSpawn(OPENAPI_DOC, calls)), {
+          log: (line) => logs.push(line),
+          pins: { mcpo: version },
+        }),
+      );
+      expect(withFlags(calls[0] ?? [])).toEqual(['--with', 'mcp<2', '--with', 'fastapi<0.145']);
+      expect(calls[0]).toContain(`mcpo@${version}`);
+      const named = logs.filter((line) => line.includes('mcp<2'));
+      expect(named).toHaveLength(1);
+      expect(named[0]).toContain('fastapi<0.145');
+    }
+  });
+
+  test('a release after 0.0.20 runs with the caller entries alone, and the log names no default', async () => {
+    for (const version of ['0.0.21', '0.0.100', '0.1.0', '1.0.0', 'latest']) {
+      for (const mcpoWith of [[], ['httpx<1']]) {
+        const calls: string[][] = [];
+        const logs: string[] = [];
+        await mcpoAdapter.run(
+          context(spawnExec(openApiSpawn(OPENAPI_DOC, calls)), {
+            log: (line) => logs.push(line),
+            mcpoWith,
+            pins: { mcpo: version },
+          }),
+        );
+        expect(withFlags(calls[0] ?? [])).toEqual(mcpoWith.flatMap((entry) => ['--with', entry]));
+        expect(logs.filter((line) => line.includes('default constraint'))).toEqual([]);
+      }
+    }
   });
 
   test('a --mcpo-with entry naming a defaulted package replaces only that default', async () => {

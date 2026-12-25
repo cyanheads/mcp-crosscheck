@@ -178,6 +178,7 @@ async function installedVersion(
 ): Promise<{ error: string | null; version: string | null }> {
   const result = await exec.capture('claude', ['--version'], {
     cwd: ctx.workDir,
+    signal: ctx.signal,
     timeoutMs: Math.min(ctx.timeoutMs, 30_000),
   });
   if (result.spawnErrorCode === 'ENOENT') {
@@ -269,6 +270,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
             PATH: path,
           },
           inheritEnv: false,
+          signal: ctx.signal,
         },
       );
     },

@@ -27,17 +27,17 @@ if (NETWORK_LANES && !HAS_UV) console.error('[e2e] mcpo lane skipped — uv is n
 
 describe.skipIf(!NETWORK_LANES || !HAS_UV)('mcpo lane', () => {
   /**
-   * The README's default run: no `--mcpo-with`, so the adapter's own default
-   * constraints are what keep latest mcpo importable. The verdict belongs to
-   * the converter, not the harness: mcpo drops type information the fixture
-   * deliberately carries, so this asserts the classification and the rendered
-   * surface rather than a pass.
+   * One CLI run with no `--mcpo-with`, and the default constraints its log
+   * names. The verdict belongs to the converter, not the harness: mcpo drops
+   * type information the fixture deliberately carries, so this asserts the
+   * classification and the rendered surface rather than a pass.
    */
-  test('a default run renders the fixture through the OpenAPI proxy', async () => {
+  async function fixtureRun(pin: string[]): Promise<{ defaults: string[]; version: string }> {
     const result = await runCli(
       [
         '--adapters',
         'mcpo',
+        ...pin,
         '--canary',
         CANARY_FLAG,
         '--json',
@@ -51,14 +51,28 @@ describe.skipIf(!NETWORK_LANES || !HAS_UV)('mcpo lane', () => {
     const [mcpo] = report.adapters;
     expect(mcpo?.adapter).toBe('mcpo');
     expect([mcpo?.status, mcpo?.statusDetail]).toEqual(['ok', null]);
-    expect(mcpo?.resolvedVersion).toMatch(/^\d+\.\d+\.\d+/);
-    // Latest floats, so the lane names the release a dated measurement would cite.
-    console.error(`[e2e] mcpo unpinned exercised ${mcpo?.resolvedVersion}`);
     expect(mcpo?.toolCount).toBe(6);
     expect(mcpo?.canary?.ok).toBe(true);
-    const defaults = result.stderr.split('\n').filter((line) => line.includes('mcp<2'));
+    return {
+      defaults: result.stderr.split('\n').filter((line) => line.includes('default constraints')),
+      version: mcpo?.resolvedVersion ?? '',
+    };
+  }
+
+  test('a default run renders the fixture through the OpenAPI proxy, unconstrained', async () => {
+    const { defaults, version } = await fixtureRun([]);
+    expect(version).toMatch(/^\d+\.\d+\.\d+/);
+    // Latest floats, so the lane names the release a dated measurement would cite.
+    console.error(`[e2e] mcpo unpinned exercised ${version}`);
+    expect(defaults).toEqual([]);
+  }, 360_000);
+
+  /** The README's `--pin` example, which starts only under the default constraints. */
+  test('a run pinned to 0.0.20 starts under the default constraints', async () => {
+    const { defaults, version } = await fixtureRun(['--pin', 'mcpo=0.0.20']);
+    expect(version).toBe('0.0.20');
     expect(defaults).toHaveLength(1);
-    expect(defaults[0]).toContain('fastapi<0.145');
+    expect(defaults[0]).toContain('mcp<2, fastapi<0.145');
   }, 360_000);
 
   /**

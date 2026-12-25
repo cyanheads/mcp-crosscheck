@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import { FIXTURE_TOOLS } from '../tests/fixture-server/tools.js';
+import { FIXTURE_GROUND_TRUTH } from '../tests/helpers/captured-fixtures.js';
 import { baselineEntryFromFinding } from './baseline.js';
 import {
   buildFindings,
@@ -33,14 +34,6 @@ import type {
 const SDK_V1_GROUND_TRUTH = JSON.parse(
   readFileSync(join(import.meta.dir, '..', 'tests', 'fixtures', 'ground-truth.json'), 'utf8'),
 ) as GroundTruth;
-
-/** The bundled fixture server's tools as ground truth captures them. */
-const FIXTURE_GROUND_TRUTH: GroundTruthTool[] = FIXTURE_TOOLS.map((tool) => ({
-  description: tool.description ?? null,
-  inputSchema: tool.inputSchema,
-  name: tool.name,
-  ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-}));
 
 const gtTool: GroundTruthTool = {
   description: 'Echo a message back.',

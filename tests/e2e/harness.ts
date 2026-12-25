@@ -35,7 +35,7 @@ import type { CanarySpec } from '../../src/types.js';
 import { type ExecResult, execCapture } from '../../src/util/exec.js';
 
 export const REPO_ROOT = join(import.meta.dir, '..', '..');
-const CLI = join(REPO_ROOT, 'src', 'cli.ts');
+export const CLI = join(REPO_ROOT, 'src', 'cli.ts');
 export const FIXTURE_SERVER = join(import.meta.dir, '..', 'fixture-server', 'server.ts');
 /** Pinned so version resolution short-circuits instead of calling `npm view`. */
 export const INSPECTOR_PIN = '2.1.0';

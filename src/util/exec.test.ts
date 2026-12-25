@@ -4,15 +4,16 @@
  * details must stay one bounded line, whatever a child prints), the timeout
  * path that feeds `handshake-failure` classification, commands that never
  * start (thrown or emitted spawn failures), the stdout capture limit,
- * process-group teardown of descendants that outlive their leader, and UTF-8
- * decoding across pipe chunks. Windows paths run through the
- * platform-parameterized seam only.
+ * process-group teardown of descendants that outlive their leader or of a
+ * whole tree on abort, and UTF-8 decoding across pipe chunks. Windows paths
+ * run through the platform-parameterized seam only.
  */
 import { describe, expect, test } from 'bun:test';
 import type { ChildProcess, SpawnOptions as NodeSpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
+import { expectLinearCpuTime } from '../../tests/helpers/cpu-scaling.js';
 import {
   createNodeExec,
   excerpt,
@@ -134,6 +135,108 @@ describe('excerpt', () => {
     expect(line.length).toBe(25);
   });
 
+  /** Six frames of a Python traceback at `margin`, more than a 400-character excerpt holds. */
+  const frames = (margin = '') =>
+    Array.from(
+      { length: 6 },
+      (_, index) =>
+        `${margin}  File "/venv/lib/python3.14/site-packages/server/main.py", line ${100 + index}, in run`,
+    );
+
+  test('ends at the line that closes a Python traceback, whatever the exception is called', () => {
+    for (const exception of [
+      "KeyError: '#'",
+      'AssertionError',
+      'KeyboardInterrupt',
+      'httpx.ConnectTimeout: timed out',
+      'socket.gaierror: [Errno 8] nodename nor servname provided, or not known',
+    ]) {
+      for (const header of [
+        'Traceback (most recent call last):',
+        'ERROR:    Traceback (most recent call last):',
+      ]) {
+        const line = excerpt(['Starting proxy', header, ...frames(), exception].join('\n'));
+        expect(line.startsWith('…')).toBe(true);
+        expect(line.endsWith(`, in run ${exception}`)).toBe(true);
+        expect(line.length).toBeLessThanOrEqual(401);
+      }
+    }
+  });
+
+  test('reads the exception inside a Python exception group past its margin', () => {
+    const line = excerpt(
+      [
+        '  + Exception Group Traceback (most recent call last):',
+        ...frames('  | '),
+        '  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)',
+        '  +-+---------------- 1 ----------------',
+        '    | Traceback (most recent call last):',
+        ...frames('    | '),
+        '    | httpx.ReadTimeout: the upstream never answered',
+        '    +------------------------------------',
+      ].join('\n'),
+    );
+    expect(line.endsWith(', in run | httpx.ReadTimeout: the upstream never answered…')).toBe(true);
+  });
+
+  test('a traceback cut before its exception stays anchored at its header', () => {
+    const line = excerpt(
+      [
+        'x'.repeat(400),
+        '  Traceback (most recent call last):',
+        ...frames('  '),
+        'server stopped',
+      ].join('\n'),
+    );
+    expect(line.endsWith('x Traceback (most recent call last):…')).toBe(true);
+  });
+
+  test('anchors at a class-named error and not at the stack frames under it', () => {
+    const stack = Array.from(
+      { length: 12 },
+      (_, index) =>
+        `    at Socket.onError (/srv/node_modules/pkg/lib/file-${index}.js:${index}:10)`,
+    );
+    for (const message of [
+      'TypeError: boom is the message',
+      'TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".ts" for /srv/server.ts',
+      'java.lang.IllegalStateException: port already bound',
+    ]) {
+      const line = excerpt(['starting', message, ...stack].join('\n'));
+      expect(line).toBe(`starting ${message}…`);
+    }
+  });
+
+  test('spends the room left on an error message that continues below its first line', () => {
+    const stack = Array.from(
+      { length: 12 },
+      (_, i) => `    at run (/srv/dist/file-${i}.js:${i}:10)`,
+    );
+    for (const [first, detail] of [
+      ['ZodError: [', '{ "code": "invalid_type", "path": [ "DATABASE_URL" ] }'],
+      ['ConfigError: Invalid environment:', '- DATABASE_URL: Required'],
+    ] as const) {
+      const line = excerpt(['starting', first, `  ${detail}`, ...stack].join('\n'));
+      expect(line.startsWith(`starting ${first} ${detail} at run`)).toBe(true);
+      expect(line.endsWith('…')).toBe(true);
+      expect(line.length).toBe(400);
+    }
+  });
+
+  test('costs CPU time linear in the output it reads', () => {
+    for (const unit of [
+      'Error',
+      '| + ',
+      'Traceback (most recent call last):\n',
+      '  | Traceback (most recent call last):\n  |   File\n  | KeyError: 1\n',
+    ]) {
+      expectLinearCpuTime(
+        (size) => `Type${unit.repeat(Math.ceil(size / unit.length))}`,
+        (text) => excerpt(text),
+      );
+    }
+  });
+
   test('uses one marker for a zero content budget and rejects invalid budgets', () => {
     expect(excerpt('omitted', 0)).toBe('…');
     expect(() => excerpt('invalid', -1)).toThrow(RangeError);
@@ -201,6 +304,36 @@ describe('execCapture', () => {
     });
     await managed.exited;
     expect(JSON.parse(managed.stdoutTail())).toEqual({});
+  });
+
+  test('leaves out what the npx that started this process was told to run', async () => {
+    const ambient = {
+      npm_config_call: 'outer-command',
+      npm_config_package: 'outer-package',
+      npm_config_registry: 'https://registry.example/',
+    };
+    const saved = Object.fromEntries(Object.keys(ambient).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, ambient);
+    const print =
+      'const { npm_config_call: call, npm_config_package: pkg, npm_config_registry: registry } = process.env; console.log(JSON.stringify({ call, pkg, registry }))';
+    try {
+      const inherited = await execCapture(process.execPath, ['-e', print], { timeoutMs: 30_000 });
+      expect(JSON.parse(inherited.stdout)).toEqual({ registry: 'https://registry.example/' });
+
+      const given = await execCapture(process.execPath, ['-e', print], {
+        env: { npm_config_package: 'inner-package' },
+        timeoutMs: 30_000,
+      });
+      expect(JSON.parse(given.stdout)).toEqual({
+        pkg: 'inner-package',
+        registry: 'https://registry.example/',
+      });
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   test('captures stdout and the exit code', async () => {
@@ -622,6 +755,120 @@ describe.skipIf(process.platform === 'win32')('POSIX process-group teardown', ()
           expect(isAlive(pid)).toBe(true);
         },
       );
+    },
+    { timeout: 20_000 },
+  );
+});
+
+describe('abort', () => {
+  /** An `Exec` over one fake child, recording each spawned command and signalled PID. */
+  function abortHarness(platform: NodeJS.Platform = 'linux') {
+    const child = fakeChild(4321);
+    const signals: number[] = [];
+    const spawned: string[][] = [];
+    const exec = createNodeExec({
+      kill: ((pid: number) => {
+        signals.push(pid);
+        return true;
+      }) as typeof process.kill,
+      platform,
+      spawn: (command, args) => {
+        spawned.push([command, ...args]);
+        return command === 'taskkill.exe' ? fakeChild(9999) : child;
+      },
+    });
+    const dieBySignal = () => {
+      child.signalCode = 'SIGKILL';
+      child.emit('exit', null, 'SIGKILL');
+      child.emit('close', null, 'SIGKILL');
+    };
+    return { child, dieBySignal, exec, signals, spawned };
+  }
+
+  test('an already aborted signal starts nothing and throws its reason from both calls', async () => {
+    const reason = new Error('interrupted');
+    const { exec, spawned } = abortHarness();
+    const signal = AbortSignal.abort(reason);
+    await expect(exec.capture('client', [], { signal, timeoutMs: 30_000 })).rejects.toBe(reason);
+    expect(() => exec.spawn('client', [], { signal })).toThrow(reason);
+    expect(spawned).toEqual([]);
+  });
+
+  test('capture kills the tree and rejects with the reason only once the child has ended', async () => {
+    const reason = new Error('interrupted');
+    const { dieBySignal, exec, signals } = abortHarness();
+    const controller = new AbortController();
+    let settled = false;
+    const pending = exec.capture('client', [], { signal: controller.signal, timeoutMs: 30_000 });
+    pending.catch(() => {}).finally(() => (settled = true));
+
+    controller.abort(reason);
+    expect(signals).toEqual([-4321]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+
+    dieBySignal();
+    await expect(pending).rejects.toBe(reason);
+  });
+
+  test('a managed child is killed and settles by the signal that ended it', async () => {
+    const { dieBySignal, exec, signals } = abortHarness();
+    const controller = new AbortController();
+    const managed = exec.spawn('client', [], { signal: controller.signal });
+    controller.abort();
+    expect(signals).toEqual([-4321]);
+    dieBySignal();
+    expect(await managed.exited).toEqual({ code: null, signal: 'SIGKILL' });
+  });
+
+  test('on Windows an abort ends the tree through taskkill', () => {
+    const { exec, spawned } = abortHarness('win32');
+    const controller = new AbortController();
+    exec.spawn('client', [], { signal: controller.signal });
+    controller.abort();
+    expect(spawned).toEqual([['client'], ['taskkill.exe', '/PID', '4321', '/T', '/F']]);
+  });
+
+  test('an abort after the child ended changes nothing and leaves no listener behind', async () => {
+    const { child, exec, signals } = abortHarness();
+    const controller = new AbortController();
+    const { signal } = controller;
+    let listeners = 0;
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    signal.addEventListener = (...args: Parameters<typeof add>) => {
+      listeners += 1;
+      add(...args);
+    };
+    signal.removeEventListener = (...args: Parameters<typeof remove>) => {
+      listeners -= 1;
+      remove(...args);
+    };
+    const pending = exec.capture('client', [], { signal, timeoutMs: 30_000 });
+    expect(listeners).toBe(1);
+    exitAfterWriting(child, 'stdout', 'done');
+    expect((await pending).stdout).toBe('done');
+    expect(listeners).toBe(0);
+    const swept = [...signals];
+    controller.abort();
+    expect(signals).toEqual(swept);
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'a real abort ends the leader and its descendant',
+    async () => {
+      const controller = new AbortController();
+      const managed = spawnManaged(process.execPath, ['-e', leaderScript({ leaderIdles: true })], {
+        signal: controller.signal,
+      });
+      while (!managed.stdoutTail().includes('\n')) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      controller.abort();
+      expect(await managed.exited).toEqual({ code: null, signal: 'SIGKILL' });
+      await withGrandchild(managed.stdoutTail, async (pid) => {
+        expect(await diesWithin(pid, 2_000)).toBe(true);
+      });
     },
     { timeout: 20_000 },
   );

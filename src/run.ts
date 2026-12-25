@@ -71,13 +71,20 @@ export interface CrosscheckOptions {
   exec?: Exec;
   log?: (line: string) => void;
   /**
-   * Extra `uvx --with` requirements for mcpo. An entry naming `mcp` or
-   * `fastapi` replaces that package's default constraint (`mcp<2`,
-   * `fastapi<0.145`); any other entry is added alongside them.
+   * Extra `uvx --with` requirements for mcpo. mcpo 0.0.20 and older also run
+   * with `mcp<2` and `fastapi<0.145`; an entry naming either package replaces
+   * that default.
    */
   mcpoWith?: string[];
   /** Adapter name → exact version, overriding the latest-floats default. */
   pins?: Partial<Record<AdapterName, string>>;
+  /**
+   * Ends the run early: the running client's process tree is killed, the
+   * scratch directory removed, no baseline written, and the call rejects with
+   * the signal's reason. An abort after the last client has finished changes
+   * nothing: the baseline is written and the report returned.
+   */
+  signal?: AbortSignal | undefined;
   target: TargetSpec;
   /** Per-stage timeout in milliseconds, from 1 to `MAX_TIMEOUT_MS`. Default: 120000. */
   timeoutMs?: number;
@@ -200,6 +207,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
   }
   const target = validatedTarget(options.target);
   const canary = options.canary ?? null;
+  const { signal } = options;
   const artifactsDir =
     options.artifactsDir === undefined || options.artifactsDir === null
       ? null
@@ -248,6 +256,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
     }
   }
 
+  signal?.throwIfAborted();
   // Everything after the scratch directory exists runs inside the boundary that removes it.
   const workDir = await mkdtemp(join(tmpdir(), 'mcp-crosscheck-'));
   try {
@@ -255,7 +264,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
       await mkdir(artifactsDir, { recursive: true });
     }
     log('capturing ground truth via the official MCP SDK client');
-    const groundTruth = await captureGroundTruth(target, timeoutMs);
+    const groundTruth = await captureGroundTruth(target, timeoutMs, signal);
     const { truncation } = groundTruth;
     log(
       `ground truth: ${groundTruth.serverName ?? 'unnamed server'} advertises ${groundTruth.tools.length} tool(s)${
@@ -278,7 +287,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
             : `canary tool "${canary.tool}" was not found in the ${truncation.pagesRead} page(s) of tools/list read before the walk stopped (${truncation.reason})`,
         );
       }
-      groundTruthCanary = await runGroundTruthCanary(target, canary, timeoutMs);
+      groundTruthCanary = await runGroundTruthCanary(target, canary, timeoutMs, signal);
       if (groundTruthCanary.ok !== true) {
         throw new CrosscheckUsageError(
           `canary ${canary.tool} failed through the official MCP SDK client, before any adapter ran${
@@ -293,6 +302,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
     const groundTruthNames = groundTruth.tools.map((tool) => tool.name);
     const adapterReports: AdapterReport[] = [];
     for (const name of options.adapters) {
+      signal?.throwIfAborted();
       log(`running adapter: ${name}`);
       const adapter = ADAPTERS[name];
       const renames = adapter.toolRenames?.(groundTruthNames);
@@ -307,6 +317,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
           mcpoWith: options.mcpoWith ?? [],
           pins: options.pins ?? {},
           redact,
+          signal,
           target: adapterTarget,
           timeoutMs,
           workDir,
@@ -327,6 +338,9 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
         toolCount: result.surface === null ? null : result.surface.tools.length,
       });
     }
+
+    // An aborted last adapter may still have returned a result, which must reach neither report nor baseline.
+    signal?.throwIfAborted();
 
     const states = adapterReports.map((adapter) => ({
       adapter: adapter.adapter,
@@ -397,6 +411,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
     registerReportRedactor(safeReport, redact);
     return safeReport;
   } catch (error) {
+    signal?.throwIfAborted();
     const message = redact(error instanceof Error ? error.message : String(error));
     if (error instanceof CrosscheckUsageError) throw new CrosscheckUsageError(message);
     throw new Error(message);

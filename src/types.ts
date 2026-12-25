@@ -21,8 +21,7 @@ export type TargetSpec =
  * configuration carries them.
  */
 export type AdapterTarget =
-  | { kind: 'stdio'; command: string; args: string[] }
-  | Extract<TargetSpec, { kind: 'http' }>;
+  { kind: 'stdio'; command: string; args: string[] } | Extract<TargetSpec, { kind: 'http' }>;
 
 /** A safe tool to round-trip through each adapter, with exact arguments. Never synthesized. */
 export interface CanarySpec {
@@ -160,10 +159,7 @@ export type RuleId =
  * leaves its baseline file untouched. Each one's evidence kind is its rule id.
  */
 export type RuntimeRuleId =
-  | 'adapter-broken'
-  | 'canary-failed'
-  | 'capture-failure'
-  | 'handshake-failure';
+  'adapter-broken' | 'canary-failed' | 'capture-failure' | 'handshake-failure';
 
 /**
  * Rules that describe the advertised surface itself rather than a client's
@@ -262,15 +258,21 @@ export interface AdapterContext {
   exec?: Exec;
   log: (line: string) => void;
   /**
-   * Extra `uvx --with` requirements for the mcpo adapter. An entry naming
-   * `mcp` or `fastapi` replaces that package's default constraint (`mcp<2`,
-   * `fastapi<0.145`); any other entry is added alongside them.
+   * Extra `uvx --with` requirements for the mcpo adapter. mcpo 0.0.20 and
+   * older also run with `mcp<2` and `fastapi<0.145`; an entry naming either
+   * package replaces that default.
    */
   mcpoWith: string[];
   /** Adapter name → exact version, overriding the latest-floats default. */
   pins: Partial<Record<AdapterName, string>>;
   /** Remove configured header values from crosscheck-owned diagnostics. */
   redact: (text: string) => string;
+  /**
+   * Ends every child process and lookup the adapter has running. An aborted
+   * adapter may reject with the reason or return a result that only describes
+   * its killed client, so check the signal before reading one.
+   */
+  signal?: AbortSignal | undefined;
   target: AdapterTarget;
   timeoutMs: number;
   /**

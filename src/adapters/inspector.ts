@@ -86,7 +86,7 @@ function resolveVersion(ctx: AdapterContext, exec: Exec): Promise<string | null>
   if (pin !== undefined) return Promise.resolve(pin);
   // The inspector binary has no --version flag — a bare invocation launches
   // its UI server and never exits — so latest resolves via the registry.
-  return npmLatestVersion(PACKAGE, ctx.workDir, exec);
+  return npmLatestVersion(PACKAGE, ctx.workDir, exec, ctx.signal);
 }
 
 /** Why npx never started, or null when it did. Only a missing npx gets its own wording. */
@@ -159,7 +159,7 @@ async function runCanary(
   const result = await exec.capture(
     'npx',
     [...baseArgs(ctx, spec), '--method', 'tools/call', '--tool-name', ctx.canary.tool, ...argFlags],
-    { cwd: ctx.workDir, timeoutMs: ctx.timeoutMs },
+    { cwd: ctx.workDir, signal: ctx.signal, timeoutMs: ctx.timeoutMs },
   );
   const failed = (detail: string): CanaryOutcome => ({ attempted: true, detail, ok: false });
   if (result.timedOut) return failed(`timed out after ${ctx.timeoutMs}ms`);
@@ -191,6 +191,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
 
   const result = await exec.capture('npx', [...baseArgs(ctx, spec), '--method', 'tools/list'], {
     cwd: ctx.workDir,
+    signal: ctx.signal,
     timeoutMs: ctx.timeoutMs,
   });
 

@@ -11,13 +11,13 @@ import { spawn as spawnChild } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FIXTURE_TOOLS } from '../../tests/fixture-server/tools.js';
-import { loadFixture } from '../../tests/helpers/captured-fixtures.js';
+import { FIXTURE_GROUND_TRUTH, loadFixture } from '../../tests/helpers/captured-fixtures.js';
 import { expectLinearCpuTime } from '../../tests/helpers/cpu-scaling.js';
 import { fakeClaudeCodeClient } from '../../tests/helpers/fake-clients.js';
 import { adapterHarness, EXEC_DEFAULT, managed } from '../../tests/helpers/fake-exec.js';
 import { compareSurface } from '../invariants.js';
 import { createRedactor } from '../redact.js';
-import type { AdapterContext, GroundTruthTool, ToolRenameMap } from '../types.js';
+import type { AdapterContext, ToolRenameMap } from '../types.js';
 import { createNodeExec, type Exec, type ExecResult, nodeExec } from '../util/exec.js';
 import {
   claudeCodeAdapter,
@@ -28,12 +28,6 @@ import {
 const { context, workDir } = adapterHarness('crosscheck-claude-code-');
 
 const FIXTURE_TOOL_NAMES = FIXTURE_TOOLS.map((tool) => tool.name).sort();
-const FIXTURE_GROUND_TRUTH: GroundTruthTool[] = FIXTURE_TOOLS.map((tool) => ({
-  description: tool.description ?? null,
-  inputSchema: tool.inputSchema,
-  name: tool.name,
-  ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-}));
 /** What the adapter has always reported for a capture that carried no MCP tools. */
 const NO_MCP_TOOLS =
   'tools-bearing model request captured but it carried no MCP tools for the configured target';

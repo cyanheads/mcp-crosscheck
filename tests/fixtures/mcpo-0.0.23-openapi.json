@@ -1,0 +1,467 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "crosscheck-fixture-server",
+    "description": "crosscheck-fixture-server MCP Server",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/echo_message": {
+      "post": {
+        "summary": "Echo Message",
+        "description": "Echo a message back as JSON. The canary tool: the handler returns the arguments it received, so a round-trip proves argument fidelity.",
+        "operationId": "tool_echo_message_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/echo_message_form_model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Tool Echo Message Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/union_modes": {
+      "post": {
+        "summary": "Union Modes",
+        "description": "Accept either mode A or mode B, expressed as a root anyOf over required.",
+        "operationId": "tool_union_modes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/union_modes_form_model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Tool Union Modes Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/branch_only_fields": {
+      "post": {
+        "summary": "Branch Only Fields",
+        "description": "Declare every field inside an anyOf branch, with no root properties at all — the shape that renders as an empty request body in converters that read properties/required only.",
+        "operationId": "tool_branch_only_fields_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/nested_config": {
+      "post": {
+        "summary": "Nested Config",
+        "description": "Nest an object property two levels deep, with bounded scalars and an array. The only tool that advertises an outputSchema, itself nested: an array of objects and a sub-object, the shape converters turn into linked response models.",
+        "operationId": "tool_nested_config_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/nested_config_form_model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/nested_config_response_model"
+                    },
+                    {}
+                  ],
+                  "title": "Response Tool Nested Config Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/typed_edges": {
+      "post": {
+        "summary": "Typed Edges",
+        "description": "Carry the type-inference edges: an enum with no type, a const, and a type array.",
+        "operationId": "tool_typed_edges_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/typed_edges_form_model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Tool Typed Edges Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/no_args": {
+      "post": {
+        "summary": "No Args",
+        "description": "Take no arguments at all — the zero-argument shape empty-request-body must not flag.",
+        "operationId": "tool_no_args_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "echo_message_form_model": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Message",
+            "description": "The message to echo back."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "uppercase"
+            ],
+            "title": "Mode",
+            "description": "How to render the echoed message."
+          },
+          "repeat": {
+            "type": "integer",
+            "maximum": 5,
+            "minimum": 1,
+            "title": "Repeat",
+            "description": "How many times to repeat the message."
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "echo_message_form_model"
+      },
+      "nested_config_form_model": {
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/nested_config_form_model_config_model",
+            "description": "Connection configuration."
+          }
+        },
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "title": "nested_config_form_model"
+      },
+      "nested_config_form_model_config_model": {
+        "properties": {
+          "retries": {
+            "type": "integer",
+            "maximum": 10,
+            "minimum": 0,
+            "title": "Retries",
+            "description": "How many times to retry a failed request."
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Tags",
+            "description": "Free-form labels attached to the connection."
+          },
+          "transport": {
+            "$ref": "#/components/schemas/nested_config_form_model_config_model_transport_model",
+            "description": "Transport tuning."
+          }
+        },
+        "type": "object",
+        "required": [
+          "retries"
+        ],
+        "title": "nested_config_form_model_config_model"
+      },
+      "nested_config_form_model_config_model_transport_model": {
+        "properties": {
+          "keepAlive": {
+            "type": "boolean",
+            "title": "Keepalive",
+            "description": "Hold the connection open."
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Timeoutms",
+            "description": "Per-request timeout."
+          }
+        },
+        "type": "object",
+        "required": [
+          "timeoutMs"
+        ],
+        "title": "nested_config_form_model_config_model_transport_model"
+      },
+      "nested_config_response_model": {
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/nested_config_response_model_attempts_item_model"
+            },
+            "type": "array",
+            "title": "Attempts",
+            "description": "One entry per connection attempt."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/nested_config_response_model_summary_model",
+            "description": "Aggregate outcome across every attempt."
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempts",
+          "summary"
+        ],
+        "title": "nested_config_response_model"
+      },
+      "nested_config_response_model_attempts_item_model": {
+        "properties": {
+          "durationMs": {
+            "type": "integer",
+            "title": "Durationms",
+            "description": "How long the attempt took."
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok",
+            "description": "Whether the attempt succeeded."
+          }
+        },
+        "type": "object",
+        "required": [
+          "durationMs",
+          "ok"
+        ],
+        "title": "nested_config_response_model_attempts_item_model"
+      },
+      "nested_config_response_model_summary_model": {
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "title": "Connected",
+            "description": "Whether any attempt succeeded."
+          },
+          "endpoint": {
+            "type": "string",
+            "title": "Endpoint",
+            "description": "The endpoint that was dialled."
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected"
+        ],
+        "title": "nested_config_response_model_summary_model"
+      },
+      "typed_edges_form_model": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "alpha",
+              "beta"
+            ],
+            "title": "Kind",
+            "description": "Enum with no declared type."
+          },
+          "nullable_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nullable Note",
+            "description": "A note, or null."
+          },
+          "version": {
+            "type": "integer",
+            "const": 2,
+            "title": "Version",
+            "description": "Fixed protocol version."
+          }
+        },
+        "type": "object",
+        "title": "typed_edges_form_model"
+      },
+      "union_modes_form_model": {
+        "properties": {
+          "a": {
+            "type": "string",
+            "title": "A",
+            "description": "Mode A payload."
+          },
+          "b": {
+            "type": "string",
+            "title": "B",
+            "description": "Mode B payload."
+          }
+        },
+        "type": "object",
+        "title": "union_modes_form_model"
+      }
+    }
+  }
+}

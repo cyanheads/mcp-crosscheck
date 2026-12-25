@@ -2,13 +2,15 @@
  * @file tests/e2e/hermetic.test.ts
  * Hermetic core lane: the programmatic API against the bundled fixture server
  * over stdio and streamable-http — ground truth, target launch, pagination,
- * canary, SDK v1 rejects, and orchestration with stand-in clients. No network and
- * no binaries beyond bun. Run: `bun test tests/e2e/hermetic.test.ts`. Shared
+ * canary, SDK v1 rejects, orchestration with stand-in clients, and cancellation.
+ * No network and no binaries beyond bun. Run: `bun test tests/e2e/hermetic.test.ts`. Shared
  * constants and the lane overview live in `tests/e2e/harness.ts`.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -42,6 +44,7 @@ import { type Exec, spawnManaged } from '../../src/util/exec.js';
 import { getFreePort, waitForReady } from '../../src/util/net.js';
 import { VERSION } from '../../src/version.js';
 import { FIXTURE_TOOLS } from '../fixture-server/tools.js';
+import { FIXTURE_GROUND_TRUTH as EXPECTED_TOOLS } from '../helpers/captured-fixtures.js';
 import {
   CANARY,
   canonicalEnvNames,
@@ -68,14 +71,6 @@ const RELATIVE_STDIO_TARGET: TargetSpec = {
   env: {},
   kind: 'stdio',
 };
-
-/** The captured shape of each fixture tool; `outputSchema` rides along only where advertised. */
-const EXPECTED_TOOLS = FIXTURE_TOOLS.map((tool) => ({
-  description: tool.description ?? null,
-  inputSchema: tool.inputSchema,
-  name: tool.name,
-  ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-}));
 
 /** The verbatim rendering a faithful client produces — the zero-divergence baseline. */
 function verbatimSurface(groundTruth: GroundTruth): RenderedSurface {
@@ -1668,6 +1663,141 @@ describe('hermetic core: orchestration', () => {
       });
       expect(report.adapters[0]?.newFindings[0]?.rule).toBe('canary-failed');
       expect(await readFile(baselinePath, 'utf8')).toBe(original);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+});
+
+describe('hermetic core: cancellation', () => {
+  const reason = new Error('interrupted');
+
+  /** A streamable-HTTP server advertising the canary tool that calls `onReached` for `method` and never answers it. */
+  async function silentServer(
+    method: 'tools/call' | 'tools/list',
+    onReached: () => void,
+  ): Promise<{ stop: () => void; target: TargetSpec }> {
+    const server = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      if (request.method !== 'POST') {
+        response.writeHead(405).end();
+        return;
+      }
+      const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (message.method === method) {
+        onReached();
+        return;
+      }
+      if (message.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      const result =
+        message.method === 'initialize'
+          ? {
+              capabilities: { tools: {} },
+              protocolVersion: message.params.protocolVersion,
+              serverInfo: { name: 'silent', version: '1.0.0' },
+            }
+          : { tools: [{ inputSchema: { type: 'object' }, name: CANARY.tool }] };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ id: message.id, jsonrpc: '2.0', result }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    return {
+      stop: () => {
+        server.close();
+        server.closeAllConnections();
+      },
+      target: { headers: {}, kind: 'http', url: `http://127.0.0.1:${port}/mcp` },
+    };
+  }
+
+  test('an already aborted signal rejects with its reason before ground truth', async () => {
+    const logs: string[] = [];
+    await expect(
+      runCrosscheck({
+        adapters: [],
+        log: (line) => logs.push(line),
+        signal: AbortSignal.abort(reason),
+        target: STDIO_TARGET,
+      }),
+    ).rejects.toBe(reason);
+    expect(logs).toEqual([]);
+  });
+
+  for (const method of ['tools/list', 'tools/call'] as const) {
+    test(`an abort while the server holds ${method} ends the run with the reason`, async () => {
+      const controller = new AbortController();
+      const server = await silentServer(method, () => controller.abort(reason));
+      try {
+        await expect(
+          runCrosscheck({
+            adapters: ['inspector'],
+            canary: CANARY,
+            exec: {
+              capture: () => Promise.reject(new Error('no adapter should start')),
+              spawn: () => {
+                throw new Error('no adapter should start');
+              },
+            },
+            signal: controller.signal,
+            target: server.target,
+            timeoutMs: TIMEOUT_MS,
+          }),
+        ).rejects.toBe(reason);
+      } finally {
+        server.stop();
+      }
+    });
+  }
+
+  test('an abort during an adapter starts no other, writes no baseline, and removes the scratch directory', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'crosscheck-cancel-'));
+    const baselinePath = join(dir, 'baseline.json');
+    const original = '{\n  "baselineVersion": 1,\n  "entries": []\n}\n';
+    await writeFile(baselinePath, original);
+    const rendered = {
+      code: 0,
+      signal: null,
+      stderr: '',
+      stdout: JSON.stringify({ tools: FIXTURE_TOOLS }),
+      timedOut: false,
+    };
+    try {
+      for (const adapters of [['inspector'], ['inspector', 'claude-code']] as AdapterName[][]) {
+        // The client is killed, or it had just finished when the abort arrived.
+        for (const settle of [() => Promise.reject(reason), () => Promise.resolve(rendered)]) {
+          const controller = new AbortController();
+          const scratch: (string | undefined)[] = [];
+          await expect(
+            runCrosscheck({
+              adapters,
+              baselinePath,
+              exec: {
+                capture: (_command, _args, options) => {
+                  scratch.push(options.cwd);
+                  controller.abort(reason);
+                  return settle();
+                },
+                spawn: () => {
+                  throw new Error('no other adapter should start');
+                },
+              },
+              pins: { inspector: INSPECTOR_PIN },
+              signal: controller.signal,
+              target: STDIO_TARGET,
+              timeoutMs: TIMEOUT_MS,
+              updateBaseline: true,
+            }),
+          ).rejects.toBe(reason);
+          expect(scratch).toHaveLength(1);
+          await expect(stat(scratch[0] ?? '')).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(await readFile(baselinePath, 'utf8')).toBe(original);
+        }
+      }
     } finally {
       await rm(dir, { force: true, recursive: true });
     }

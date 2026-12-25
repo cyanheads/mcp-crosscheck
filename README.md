@@ -36,7 +36,7 @@ npx mcp-crosscheck --adapters inspector,mcpo,codex,claude-code -- node ./dist/in
 Requires Node 22 or newer. The mcpo adapter also requires [`uv`](https://docs.astral.sh/uv/) on `PATH`.
 Windows support is verified on Node 22.21.0, including the built CLI, stdio fixture, timeout handling, and descendant process cleanup.
 
-Exit codes: `0` pass, `1` findings or runtime failure, `2` usage error.
+Exit codes: `0` pass, `1` findings or runtime failure, `2` usage error. Ctrl-C, SIGTERM, or a closed terminal (SIGHUP) stops the running client, removes the run's scratch files, and ends with the signal's own status (`130`, `143`, `129`).
 
 ## What it catches
 
@@ -86,7 +86,7 @@ mcp-crosscheck --http <url> [flags]               # streamable HTTP
 | `--env <K=V>` | Add an environment variable to the stdio server, the same for ground truth and every client. Variables from your shell do not reach it. Repeatable; stdio only. |
 | `--header <Name: value>` | Add an HTTP target header. Repeatable; `--http` only. |
 | `--pin <name=version>` | Pin an adapter version. Repeatable, once per adapter. |
-| `--mcpo-with <spec>` | Add an `uvx --with` constraint for mcpo. Repeatable. mcpo runs with `mcp<2` and `fastapi<0.145` by default; an entry naming either package replaces that default. |
+| `--mcpo-with <spec>` | Add an `uvx --with` constraint for mcpo. Repeatable. mcpo 0.0.20 and older also run with `mcp<2` and `fastapi<0.145`; an entry naming either package replaces that default. |
 | `--artifacts <dir>` | Save ground truth, raw adapter captures, and `report.json`. |
 | `--timeout <seconds>` | Set the per-stage timeout, from `0.001` to `2147483.647` (the Node timer limit). Default: `120`. |
 | `--baseline <file>` | Acknowledge matching reviewed rendering drift from a strict v1 baseline. |
@@ -97,7 +97,7 @@ mcp-crosscheck --http <url> [flags]               # streamable HTTP
 
 Header names are unique case-insensitively. Values are removed from the free text crosscheck writes: finding details, adapter status and canary details, progress lines, and error messages. Structured fields keep their values, so a short value such as `on` never rewrites a rule id or a baseline entry. Those fields are the target URL, server and tool names, rule ids, paths, evidence, and versions. The command line itself can be visible through shell history or process inspection. Inspector and mcpo also receive headers in child-process arguments. Use dummy credentials in tests when possible.
 
-Every `--json` document carries `reportVersion: 1`. Besides the per-adapter results, a report's `groundTruth` block carries `findings` (notes about the advertised surface itself), `depthLimitedPaths` (where comparison stopped at the depth limit), and `truncation`: `null` when `tools/list` was read to its last page, otherwise `{ "pagesRead": n, "reason": "cursor-repeated" | "page-cap" }`. `pass` is true only when `failCount` is `0` and `truncation` is `null`. A run that ends without a report prints `{ "reportVersion": 1, "error": { "kind": "usage" | "runtime", "message": "…" } }` and exits `2` for `usage` or `1` for `runtime`. The message is redacted like every other diagnostic. JSON mode applies whenever `--json` is passed as a flag, even when other flags fail to parse; a `--json` after the `--` separator belongs to the server command. `--help` and `--version` always print text.
+Every `--json` document carries `reportVersion: 1`. Besides the per-adapter results, a report's `groundTruth` block carries `findings` (notes about the advertised surface itself), `depthLimitedPaths` (where comparison stopped at the depth limit), and `truncation`: `null` when `tools/list` was read to its last page, otherwise `{ "pagesRead": n, "reason": "cursor-repeated" | "page-cap" }`. `pass` is true only when `failCount` is `0` and `truncation` is `null`. A run that ends without a report prints `{ "reportVersion": 1, "error": { "kind": "usage" | "runtime", "message": "…" } }` and exits `2` for `usage` or `1` for `runtime`; an interrupted run prints a `runtime` one and ends with its signal's status. The message is redacted like every other diagnostic. JSON mode applies whenever `--json` is passed as a flag, even when other flags fail to parse; a `--json` after the `--` separator belongs to the server command. `--help` and `--version` always print text.
 
 ## Baselines
 
@@ -140,6 +140,10 @@ A client killed before it can stop the target leaves the launcher to stop it.
 Caller mistakes reject with `CrosscheckUsageError` before any process starts: an unknown or
 repeated adapter name, a pin for an unknown adapter or a blank pin, an HTTP target URL that is not
 `http:` or `https:`, or a `timeoutMs` outside 1 to 2147483647.
+
+Pass an `AbortSignal` as `signal` to end a run early: the running client's processes are killed, the
+scratch directory is removed, no baseline is written, and the call rejects with the signal's reason.
+Once the last client has finished, an abort changes nothing and the report is returned.
 
 The package also exports the ground-truth capture, schema normalizers, comparison engine, adapter parsers, and report renderers.
 

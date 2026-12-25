@@ -3,7 +3,7 @@
  * Process helpers: bounded one-shot execution with output capture, and managed
  * long-running children. Both spawn detached process groups on POSIX so that
  * package-runner wrappers (npx, uvx) and their children die together: on a
- * timeout or kill while the leader runs, and the moment the leader exits, when
+ * timeout, abort, or kill while the leader runs, and the moment the leader exits, when
  * anything it left in the group is an orphan. Output is decoded as UTF-8 across
  * pipe chunks, and no call waits on a pipe past `PIPE_DRAIN_GRACE_MS` after
  * its child exits, whoever still holds it. A command that never starts ends
@@ -68,6 +68,8 @@ export interface SpawnOptions {
   env?: Record<string, string>;
   /** False starts the child with only `env`; omitted preserves inherited-environment behavior. */
   inheritEnv?: boolean;
+  /** Kills the child's tree when it aborts. Already aborted, it throws its reason and starts nothing. */
+  signal?: AbortSignal | undefined;
 }
 
 export interface ExecOptions extends SpawnOptions {
@@ -161,9 +163,30 @@ export function killTree(
   }
 }
 
+/** Kill the child's tree if `signal` aborts before the returned release is called, at the child's end. */
+function killOnAbort(
+  child: ChildProcess,
+  signal: AbortSignal | undefined,
+  dependencies: NodeExecDependencies,
+): () => void {
+  const kill = () => killTree(child, dependencies);
+  signal?.addEventListener('abort', kill, { once: true });
+  return () => signal?.removeEventListener('abort', kill);
+}
+
 /** An OS refusal that `spawn` throws (`E2BIG`, `ENAMETOOLONG`) rather than emits as `error`. */
 function isSyncSpawnFailure(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && 'syscall' in error && error.syscall === 'spawn';
+}
+
+/**
+ * This process's environment, less what an outer `npx` was told to run. npm
+ * exports its `--package` and `-c` to the command it starts, and an adapter's
+ * own `npx` would obey them instead of the release it is given.
+ */
+function inheritedEnvironment(): NodeJS.ProcessEnv {
+  const { npm_config_call, npm_config_package, ...environment } = process.env;
+  return environment;
 }
 
 /**
@@ -183,7 +206,8 @@ function spawnDetached(
     return dependencies.spawn(resolved.command, resolved.args, {
       ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
       detached: dependencies.platform !== 'win32',
-      env: opts.inheritEnv === false ? (opts.env ?? {}) : { ...process.env, ...opts.env },
+      env:
+        opts.inheritEnv === false ? (opts.env ?? {}) : { ...inheritedEnvironment(), ...opts.env },
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -263,7 +287,9 @@ function execCaptureWith(
   opts: ExecOptions,
   dependencies: NodeExecDependencies,
 ): Promise<ExecResult> {
-  return new Promise((resolve) => {
+  const { signal } = opts;
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const child = spawnDetached(command, args, opts, dependencies);
     if (child instanceof Error) {
       resolve({ ...notStarted(child), stderr: String(child), stdout: '', timedOut: false });
@@ -288,9 +314,15 @@ function execCaptureWith(
       killTree(child, dependencies);
     }, opts.timeoutMs);
     child.on('exit', () => clearTimeout(timer));
+    const releaseSignal = killOnAbort(child, signal, dependencies);
 
     superviseExit(child, dependencies, (exit, error) => {
       clearTimeout(timer);
+      releaseSignal();
+      if (signal?.aborted === true) {
+        reject(signal.reason);
+        return;
+      }
       resolve({
         ...exit,
         stderr: error === null ? stderr : String(error),
@@ -308,6 +340,7 @@ function spawnManagedWith(
   opts: SpawnOptions,
   dependencies: NodeExecDependencies,
 ): ManagedProcess {
+  opts.signal?.throwIfAborted();
   const child = spawnDetached(command, args, opts, dependencies);
   if (child instanceof Error) {
     const text = String(child);
@@ -330,9 +363,11 @@ function spawnManagedWith(
     stderrTail = keepTail(stderrTail + chunk);
   });
 
+  const releaseSignal = killOnAbort(child, opts.signal, dependencies);
   const exited = new Promise<ChildExit>((resolve) => {
     superviseExit(child, dependencies, (exit, error) => {
       ended = true;
+      releaseSignal();
       if (error !== null) stderrTail = String(error);
       resolve(exit);
     });
@@ -359,7 +394,8 @@ export function createNodeExec(overrides: Partial<NodeExecDependencies> = {}): E
 /**
  * Run a command to completion, capturing bounded stdout/stderr. The tree is
  * killed on timeout, and whatever the command leaves running in its group is
- * killed when it exits.
+ * killed when it exits. An aborted `signal` kills the tree too, and the call
+ * rejects with its reason once the command has ended.
  */
 export function execCapture(
   command: string,
@@ -372,7 +408,8 @@ export function execCapture(
 export interface ManagedProcess {
   /**
    * Settles when the child's pipes close, or within `PIPE_DRAIN_GRACE_MS` of
-   * its exit. A command that never started settles it with `spawnErrorCode`.
+   * its exit, one an aborted `signal` caused included. A command that never
+   * started settles it with `spawnErrorCode`.
    */
   exited: Promise<ChildExit>;
   hasExited: () => boolean;
@@ -401,26 +438,56 @@ export interface Exec {
 export const nodeExec: Exec = createNodeExec();
 
 const BOX_DRAWING_ONLY = /^[\s\u2500-\u257f]+$/u;
-const ERROR_SHAPED =
-  /\b(?:error|exception|traceback|importerror|modulenotfounderror|cannot|failed)\b|\berr!/i;
+const ERROR_WORD = /\b(?:error|exception|traceback|cannot|failed)\b|\berr!/i;
+/**
+ * An error named by its class, as a runtime prints one: `KeyError: 'x'`,
+ * `TypeError [ERR_X]: …`, or the bare name ending a line. A name that merely
+ * contains the word, such as `at Socket.onError (…)` in a stack, is not one.
+ */
+const ERROR_CLASS = /\b[A-Z]\w*(?:Error|Exception)(?::|$| \[)/;
 const WARNING_SHAPED = /\bwarn(?:ing)?\b/i;
+/** A line whose message goes on below it: `ZodError: [`, `ConfigError: Invalid environment:`. */
+const CONTINUES_BELOW = /[[{(:]$/;
+const TRACEBACK_HEADER = /Traceback \(most recent call last\):$/;
+/** The indentation before a line's own text, with the `|` and `+` rules Python draws an exception group with. */
+const MARGIN = /^[\s|+]*/;
 
-/** Compress process output into a short single-line excerpt for findings and status detail. */
+/**
+ * Compress process output into a short single-line excerpt for findings and
+ * status detail. Output past `maxLength` is cut to end at its last line that
+ * states an error, or past it when its message goes on below and there is room.
+ * In a Python traceback that is the first line after the frames, back at the
+ * header's own margin, whatever the exception is called.
+ */
 export function excerpt(text: string, maxLength = 400): string {
   if (!Number.isSafeInteger(maxLength) || maxLength < 0) {
     throw new RangeError('maxLength must be a non-negative safe integer');
   }
 
-  const lines = text
-    .split(/\r\n?|\n/u)
-    .map((line) => line.trim().replace(/\s+/g, ' '))
-    .filter((line) => line !== '' && !BOX_DRAWING_ONLY.test(line));
+  const lines: string[] = [];
   let offset = 0;
   let lastErrorEnd = -1;
-  for (const [index, line] of lines.entries()) {
-    if (index > 0) offset += 1;
-    offset += line.length;
-    if (!WARNING_SHAPED.test(line) && ERROR_SHAPED.test(line)) lastErrorEnd = offset;
+  let lastErrorContinues = false;
+  /** The margin of the traceback being read, or null outside one. */
+  let traceback: number | null = null;
+  for (const raw of text.split(/\r\n?|\n/u)) {
+    const line = raw.trim().replace(/\s+/g, ' ');
+    if (line === '' || BOX_DRAWING_ONLY.test(line)) continue;
+    offset += line.length + (lines.length > 0 ? 1 : 0);
+    lines.push(line);
+
+    const margin = MARGIN.exec(raw)?.[0].length ?? 0;
+    const closesTraceback = margin === traceback;
+    if (traceback !== null && margin <= traceback) traceback = null;
+    if (TRACEBACK_HEADER.test(line)) traceback = margin;
+
+    const statesError =
+      closesTraceback ||
+      (!WARNING_SHAPED.test(line) && (ERROR_WORD.test(line) || ERROR_CLASS.test(line)));
+    if (statesError) {
+      lastErrorEnd = offset;
+      lastErrorContinues = CONTINUES_BELOW.test(line);
+    }
   }
   const flat = lines.join(' ');
   if (flat.length <= maxLength) return flat;
@@ -429,5 +496,6 @@ export function excerpt(text: string, maxLength = 400): string {
   const omittedAfter = lastErrorEnd < flat.length;
   const contentLength = omittedAfter ? maxLength - 1 : maxLength;
   const start = Math.max(0, lastErrorEnd - contentLength);
-  return `${start > 0 ? '…' : ''}${flat.slice(start, lastErrorEnd)}${omittedAfter ? '…' : ''}`;
+  const end = lastErrorContinues ? start + contentLength : lastErrorEnd;
+  return `${start > 0 ? '…' : ''}${flat.slice(start, end)}${omittedAfter ? '…' : ''}`;
 }

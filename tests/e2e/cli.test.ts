@@ -1,12 +1,14 @@
 /**
  * @file tests/e2e/cli.test.ts
  * CLI process lane: the real CLI as a subprocess — help, version, usage exit
- * codes, and flag handling against the fixture server. No network. Run:
- * `bun test tests/e2e/cli.test.ts`.
+ * codes, flag handling against the fixture server, and interruption by signal.
+ * No network. Run: `bun test tests/e2e/cli.test.ts`.
  */
 
 import { describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ErrorReport, RunReport } from '../../src/types.js';
@@ -15,8 +17,10 @@ import { getFreePort, waitForReady } from '../../src/util/net.js';
 import { VERSION } from '../../src/version.js';
 import {
   CANARY_FLAG,
+  CLI,
   canonicalEnvNames,
   FIXTURE_SERVER,
+  INSPECTOR_PIN,
   launchProbes,
   NESTED_CANARY,
   REPO_ROOT,
@@ -484,4 +488,216 @@ describe('CLI process lane', () => {
       await rm(dir, { force: true, recursive: true });
     }
   });
+});
+
+describe.skipIf(process.platform === 'win32')('interrupted by a signal', () => {
+  /** A running CLI: its output so far, its end, and a wait for it to report a signal. */
+  function startCli(args: string[], env: Record<string, string>) {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+    const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      child.on('close', (code, signal) => resolve({ code, signal }));
+    });
+    return {
+      ended,
+      kill: (signal: NodeJS.Signals) => child.kill(signal),
+      received: async (signal: NodeJS.Signals) => {
+        while (!stderr.includes(`${signal} received`)) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      },
+      stderr: () => stderr,
+      stdout: () => stdout,
+    };
+  }
+
+  /** The PIDs a stand-in process wrote to `path`, once the file exists. */
+  async function recordedPids(path: string): Promise<number[]> {
+    for (;;) {
+      const text = await readFile(path, 'utf8').catch(() => '');
+      if (text.endsWith('\n')) return text.trim().split(' ').map(Number);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  function isAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // `npx` forwards a terminal's Ctrl-C to the CLI, which the terminal has signalled already.
+  for (const [signal, delivered] of [
+    ['SIGINT', 'once'],
+    ['SIGTERM', 'once'],
+    ['SIGHUP', 'once'],
+    ['SIGINT', 'twice'],
+  ] as const) {
+    test(`${signal} delivered ${delivered} during an adapter ends its client tree, removes the scratch directory, and ends the CLI by ${signal}`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'crosscheck-interrupt-'));
+      const scratchRoot = join(dir, 'tmp');
+      const bin = join(dir, 'bin');
+      const pidPath = join(dir, 'pids');
+      let pids: number[] = [];
+      try {
+        await mkdir(scratchRoot);
+        await mkdir(bin);
+        // An npx that starts a child of its own and never finishes, as a hung client does.
+        await writeFile(
+          join(bin, 'npx'),
+          `#!/bin/sh\n/bin/sleep 60 &\necho "$$ $!" > '${pidPath}'\nwait\n`,
+          { mode: 0o755 },
+        );
+        const cli = startCli(
+          [
+            '--json',
+            '--adapters',
+            'inspector',
+            '--pin',
+            `inspector=${INSPECTOR_PIN}`,
+            '--env',
+            'TOKEN=abc',
+            '--',
+            process.execPath,
+            FIXTURE_SERVER,
+          ],
+          { PATH: bin, TMPDIR: scratchRoot },
+        );
+        pids = await recordedPids(pidPath);
+        expect(pids.map(isAlive)).toEqual([true, true]);
+        expect(await readdir(scratchRoot)).toHaveLength(1);
+
+        cli.kill(signal);
+        if (delivered === 'twice') {
+          await cli.received(signal);
+          cli.kill(signal);
+        }
+        expect(await cli.ended).toEqual({ code: null, signal });
+        expect(await readdir(scratchRoot)).toEqual([]);
+        expect(JSON.parse(cli.stdout())).toEqual({
+          error: { kind: 'runtime', message: `interrupted by ${signal}` },
+          reportVersion: 1,
+        });
+        expect(cli.stderr()).toContain(`mcp-crosscheck: interrupted by ${signal}`);
+        // The orphaned grandchild is gone once its new parent reaps it.
+        while (pids.some(isAlive)) await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        for (const pid of pids.filter(isAlive)) process.kill(pid, 'SIGKILL');
+        await rm(dir, { force: true, recursive: true });
+      }
+    }, 20_000);
+  }
+
+  test('a signal that lands once every client has finished still ends the CLI by it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'crosscheck-interrupt-late-'));
+    const scratchRoot = join(dir, 'tmp');
+    const bin = join(dir, 'bin');
+    try {
+      await mkdir(scratchRoot);
+      await mkdir(bin);
+      // A client that fails after filling the scratch directory, whose removal then takes a while.
+      await writeFile(
+        join(bin, 'npx'),
+        '#!/bin/sh\n/usr/bin/touch $(/usr/bin/seq 1 3000)\nexit 1\n',
+        { mode: 0o755 },
+      );
+      const cli = startCli(
+        [
+          '--json',
+          '--adapters',
+          'inspector',
+          '--pin',
+          `inspector=${INSPECTOR_PIN}`,
+          '--',
+          process.execPath,
+          FIXTURE_SERVER,
+        ],
+        { PATH: bin, TMPDIR: scratchRoot },
+      );
+      const spec = async () => {
+        const [scratch] = await readdir(scratchRoot);
+        return (
+          scratch !== undefined && existsSync(join(scratchRoot, scratch, 'target-launch.json'))
+        );
+      };
+      const until = async (present: boolean) => {
+        while ((await spec()) !== present) await new Promise((resolve) => setTimeout(resolve, 1));
+      };
+      await until(true);
+      // The launch spec is the first thing cleanup removes.
+      await until(false);
+      cli.kill('SIGINT');
+      expect(await cli.ended).toEqual({ code: null, signal: 'SIGINT' });
+      expect(await readdir(scratchRoot)).toEqual([]);
+      expect(JSON.parse(cli.stdout())).toEqual({
+        error: { kind: 'runtime', message: 'interrupted by SIGINT' },
+        reportVersion: 1,
+      });
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  }, 20_000);
+
+  for (const interrupted of [true, false]) {
+    test(`a process the target leaves holding its output does not keep ${interrupted ? 'an interrupted' : 'a finished'} CLI alive`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'crosscheck-orphan-'));
+      const pidPath = join(dir, 'pids');
+      let pids: number[] = [];
+      try {
+        // Ends with its stdin, as a well-behaved server does, but its child shares its stdout and stderr.
+        const target = `const child = require('node:child_process').spawn('/bin/sleep', ['60'], { stdio: 'inherit' }); require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, child.pid + '\\n'); process.stdin.on('end', () => process.exit()).resume();`;
+        const cli = startCli(
+          ['--timeout', interrupted ? '60' : '1', '--', process.execPath, '-e', target],
+          { TMPDIR: dir },
+        );
+        pids = await recordedPids(pidPath);
+        if (interrupted) cli.kill('SIGTERM');
+        expect(await cli.ended).toEqual(
+          interrupted ? { code: null, signal: 'SIGTERM' } : { code: 1, signal: null },
+        );
+        expect(cli.stderr()).toContain(
+          interrupted ? 'interrupted by SIGTERM' : 'ground-truth client timed out',
+        );
+        expect(pids.map(isAlive)).toEqual([true]);
+      } finally {
+        for (const pid of pids.filter(isAlive)) process.kill(pid, 'SIGKILL');
+        await rm(dir, { force: true, recursive: true });
+      }
+    }, 20_000);
+  }
+
+  test('a further signal ends the CLI at once, without waiting for cleanup', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'crosscheck-interrupt-twice-'));
+    const pidPath = join(dir, 'pids');
+    let pids: number[] = [];
+    try {
+      // A target that never answers and outlives both its stdin and SIGTERM, so closing it takes seconds.
+      const stubborn = `process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000); require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, process.pid + '\\n');`;
+      const cli = startCli(['--json', '--', process.execPath, '-e', stubborn], { TMPDIR: dir });
+      pids = await recordedPids(pidPath);
+      let running = true;
+      cli.ended.then(() => (running = false));
+      // Repeats that land with the first count as one; the first later one ends the CLI.
+      while (running) {
+        cli.kill('SIGTERM');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(await cli.ended).toEqual({ code: null, signal: 'SIGTERM' });
+      expect(cli.stdout()).toBe('');
+      expect(cli.stderr()).not.toContain('mcp-crosscheck: interrupted');
+    } finally {
+      for (const pid of pids.filter(isAlive)) process.kill(pid, 'SIGKILL');
+      await rm(dir, { force: true, recursive: true });
+    }
+  }, 20_000);
 });

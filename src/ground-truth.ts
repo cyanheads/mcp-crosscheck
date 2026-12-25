@@ -101,16 +101,28 @@ function buildTransport(target: TargetSpec): SessionTransport {
   };
 }
 
-/** One rejecting deadline shared by every stage of a ground-truth session. */
-function sessionDeadline(timeoutMs: number): { cancel: () => void; expired: Promise<never> } {
-  let timer: NodeJS.Timeout | undefined;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`ground-truth client timed out after ${timeoutMs}ms`)),
-      timeoutMs,
-    );
-  });
-  return { cancel: () => clearTimeout(timer), expired };
+/**
+ * One rejecting deadline shared by every stage of a ground-truth session: the
+ * budget running out, or `signal` aborting, which rejects with its reason.
+ */
+function sessionDeadline(
+  timeoutMs: number,
+  signal?: AbortSignal,
+): { cancel: () => void; expired: Promise<never> } {
+  const { promise: expired, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => reject(new Error(`ground-truth client timed out after ${timeoutMs}ms`)),
+    timeoutMs,
+  );
+  const onAbort = () => reject(signal?.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  return {
+    cancel: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+    expired,
+  };
 }
 
 /** Connect and explicitly terminate one HTTP session, exercising the SDK DELETE path. */
@@ -133,15 +145,19 @@ export async function terminateGroundTruthSession(
 async function withClient<T>(
   target: TargetSpec,
   timeoutMs: number,
+  signal: AbortSignal | undefined,
   fn: (client: Client) => Promise<T>,
 ): Promise<T> {
+  signal?.throwIfAborted();
   const client = new Client({ name: 'mcp-crosscheck', version: VERSION });
   const { sessionError, transport } = buildTransport(target);
-  const deadline = sessionDeadline(timeoutMs);
+  const deadline = sessionDeadline(timeoutMs, signal);
   try {
     await Promise.race([client.connect(transport), deadline.expired]);
     return await Promise.race([fn(client), deadline.expired]);
   } catch (error) {
+    // A Ctrl-C reaches a stdio target too, so its closed connection can surface first.
+    signal?.throwIfAborted();
     throw sessionError(error);
   } finally {
     deadline.cancel();
@@ -216,9 +232,17 @@ function groundTruthTool(tool: AdvertisedTool): GroundTruthTool {
   };
 }
 
-/** Connect with the official SDK client and capture serverInfo plus the paginated tool list. */
-export function captureGroundTruth(target: TargetSpec, timeoutMs: number): Promise<GroundTruth> {
-  return withClient(target, timeoutMs, async (client) => {
+/**
+ * Connect with the official SDK client and capture serverInfo plus the
+ * paginated tool list. An aborted `signal` closes the session and rejects with
+ * its reason.
+ */
+export function captureGroundTruth(
+  target: TargetSpec,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<GroundTruth> {
+  return withClient(target, timeoutMs, signal, async (client) => {
     const serverInfo = client.getServerVersion();
     const tools: GroundTruthTool[] = [];
     const { truncation } = await walkToolList(client, timeoutMs, (page) => {
@@ -256,16 +280,18 @@ function canaryFailure(detail: string, redact: (text: string) => string): Canary
  * SDK checks the result against the tool's `outputSchema`. This must succeed
  * before any adapter runs. A failure here comes from the canary spec or the
  * server itself, never from a client under test. Its detail is free of the
- * target's header values.
+ * target's header values. An aborted `signal` is no canary failure: the call
+ * rejects with its reason.
  */
 export async function runGroundTruthCanary(
   target: TargetSpec,
   canary: CanarySpec,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<CanaryOutcome> {
   const redact = targetRedactor(target);
   try {
-    return await withClient(target, timeoutMs, async (client) => {
+    return await withClient(target, timeoutMs, signal, async (client) => {
       const walk = await walkToolList(client, timeoutMs, (tools) =>
         tools.find((tool) => tool.name === canary.tool),
       );
@@ -309,6 +335,7 @@ export async function runGroundTruthCanary(
       return { attempted: true, detail: null, ok: true };
     });
   } catch (error) {
+    signal?.throwIfAborted();
     return canaryFailure(String(error), redact);
   }
 }

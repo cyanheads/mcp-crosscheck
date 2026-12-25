@@ -21,7 +21,7 @@ Runtime code under `src/` must stay Node-compatible; Bun-only APIs belong in tes
 
 | Path | Role |
 |:--|:--|
-| `src/cli.ts` | Flag parsing, stderr progress, stdout report. Exit codes: 0 pass, 1 findings/runtime failure, 2 usage error |
+| `src/cli.ts` | Flag parsing, stderr progress, stdout report. Exit codes: 0 pass, 1 findings/runtime failure, 2 usage error; an interrupted run cleans up, then ends by its signal |
 | `src/run.ts` | Orchestration: ground truth → canary preflight → each adapter → baseline reconciliation → report |
 | `src/ground-truth.ts` | The server's own surface, captured with the official MCP TypeScript SDK client |
 | `src/target.ts`, `src/launch-target.ts` | How a stdio target starts (command and arguments as given, SDK default environment plus `--env`, the caller's cwd), and the launcher every client runs in its place from a spec file in the run's scratch directory |
@@ -74,6 +74,7 @@ Every release goes through a gated release PR — "Release PR mode", mode `gated
 - **Latest floats by default.** Adapters resolve their newest release unless pinned, and every run records the version it actually exercised — the drift being measured is a moving target.
 - **`claude-code` pins are exact-match, not install directives.** The adapter exercises the installed executable; a mismatched pin reports `adapter-broken` rather than silently testing a different client.
 - **Every client starts the target through one launcher.** Clients each apply `env`, `cwd`, and arguments their own way (Inspector rewrites `-e` and argv, Codex writes TOML keys, mcpo hands over its own environment), so a diff measured how the target launched as much as how the client rendered it. Handing every client the same launcher command line, with ground truth's exact launch in its spec, makes the launch identical by construction instead of by per-client escaping.
+- **`cross-spawn` stays on the major the MCP SDK depends on (7.x).** Ground truth starts the target through the SDK's stdio transport, which spawns with `cross-spawn`; the launcher must use the same spawner or launch parity is no longer by construction. 8.x also needs Node 22.13, above the `engines` floor. The `^7.1.2` floor excludes the releases affected by GHSA-w3gc-668g-rf8f (Windows command injection), since `package.json` is what consumers resolve from.
 - **The `Exec` seam is a test seam, not an abstraction layer.** It carries exactly the two calls `exec.ts` offers and should not grow to hide process details.
 - **Branch `required` never becomes an unconditional requirement.** A requirement inside an `anyOf`/`oneOf` branch holds only when that branch applies, so the normalizer excludes it by construction.
 - **`allOf` members merge structure, not values.** A member's `properties`, `required`, and `additionalProperties: false` belong to the level; its constraints, description, and type do not, because `allOf` combines them by conjunction and a merged value would make `constraint-altered` report an artifact of the merge rule. A one-member `allOf` is the exception: it is no conjunction but exactly its member, so the member also supplies values, with the wrapper's own keywords layered on top the way `$ref` siblings are. `{allOf: [{$ref}], description}` is the draft-7 and older-pydantic encoding of a described `$ref`.

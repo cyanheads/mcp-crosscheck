@@ -6,22 +6,15 @@
  * fails here instead of silently weakening every suite downstream.
  */
 import { describe, expect, test } from 'bun:test';
-
 import { compareSurface } from '../../src/invariants.js';
 import {
   effectiveType,
   renderedPropertiesFromJsonSchema,
   renderedToolFromJsonSchema,
 } from '../../src/schema.js';
-import type { GroundTruthTool, RenderedSurface } from '../../src/types.js';
+import type { RenderedSurface } from '../../src/types.js';
+import { FIXTURE_GROUND_TRUTH as groundTruthTools } from '../helpers/captured-fixtures.js';
 import { FIXTURE_STRUCTURED_RESULTS, FIXTURE_TOOLS } from './tools.js';
-
-const groundTruthTools: GroundTruthTool[] = FIXTURE_TOOLS.map((tool) => ({
-  description: tool.description ?? null,
-  inputSchema: tool.inputSchema,
-  name: tool.name,
-  ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-}));
 
 /** The fixture rendered by a faithful client — input surface and output model alike. */
 const rendered = new Map(
