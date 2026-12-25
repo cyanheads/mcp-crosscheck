@@ -2,6 +2,21 @@
 
 All notable changes to mcp-crosscheck are documented here.
 
+## 0.3.1 — 2026-12-25
+
+Clean interrupts and readable client errors.
+
+- Ctrl-C, SIGTERM, and a closed terminal (SIGHUP) now stop the CLI cleanly: the running client's process tree is killed and the scratch directory, which holds the `--env` values, is removed. Both used to stay behind. On POSIX the CLI then ends by the signal it received; on Windows it exits with that signal's status (`130`, `143`, or `129`). With `--json`, an interrupted run prints a `runtime` error document such as `interrupted by SIGINT`. A repeat within a second of the first signal is ignored, and a later one ends the CLI at once, without waiting for cleanup. (#74)
+- The library takes an optional `signal` on `CrosscheckOptions`, `AdapterContext`, and `SpawnOptions`, and as the last parameter of `captureGroundTruth` and `runGroundTruthCanary`. Aborting it kills the child processes, removes the scratch directory, writes no baseline, and rejects with the signal's reason. An abort after the last client has finished changes nothing in `runCrosscheck`: the baseline is written and the report returned. (#74)
+- A finished CLI run no longer waits for a process that the stdio target left behind holding its output.
+- A reader of the CLI's stdout or stderr that goes away, such as `| head`, no longer crashes the run.
+- Error excerpts end on the line that names the error, including the exception line of a Python traceback and class-named errors such as `TypeError: …`, and keep the start of a message that continues below when there is room. A failed mcpo startup shows its cause, not asyncio's report of the server's own exit. (#73)
+- mcpo's default constraints, `mcp<2` and `fastapi<0.145`, apply only to 0.0.20 and older. Later releases, and `mcpo@latest` when the version lookup fails, run with your `--mcpo-with` entries alone.
+- An adapter's own `npx` no longer obeys the `--package` or `-c` given to the `npx` that started the CLI. Inspector could fail for a healthy server that way.
+- On Windows, a relative `.cmd` target whose path contains a space now starts. This comes with the `cross-spawn` update, which also makes a line break in an argument to a `.cmd` or `.bat` target an error.
+- `docs/adapters.md` has new measurements of Inspector, mcpo, Codex CLI, and Claude Code. mcpo 0.0.21 and later keep `enum` and `const`, and 0.0.22 and 0.0.23 also keep numeric bounds, lengths, and `maxItems`, all of which 0.0.20 dropped.
+- Dependencies: `@modelcontextprotocol/sdk` ^1.32.2 → ^1.32.3, `cross-spawn` ^7.0.6 → ^7.1.2 (excludes the releases affected by GHSA-w3gc-668g-rf8f), `@biomejs/biome` 2.6.7 → 2.6.11, `@types/bun` ^1.4.4 → ^1.5.0, `@types/node` 26.6.6 → 26.6.12, `typescript` ^7.0.2 → ^7.1.2, `packageManager` bun@1.4.4 → bun@1.5.0.
+
 ## 0.3.0 — 2026-11-15
 
 Launcher parity, capture and rename rules.
