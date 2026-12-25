@@ -6,7 +6,7 @@
  * told to use (the adapter's readiness polling stays real). The PyPI lookup an
  * unpinned run makes is answered by a `fetch` stub; no test reaches a registry.
  */
-import { describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, jest, spyOn, test } from 'bun:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -324,6 +324,31 @@ describe('mcpo', () => {
 
     ended.resolve({ code: null, signal: 'SIGKILL' });
     expect((await run).status).toBe('ok');
+  });
+
+  test('a proxy that never reports its end does not hold the run', async () => {
+    const serve = openApiSpawn(OPENAPI_DOC);
+    const killed = Promise.withResolvers<void>();
+    const run = mcpoAdapter.run(
+      context(
+        spawnExec((...spawned) => {
+          const proxy = serve(...spawned);
+          const kill = () => {
+            proxy.kill();
+            jest.useFakeTimers();
+            killed.resolve();
+          };
+          return { ...proxy, exited: new Promise(() => {}), kill };
+        }),
+      ),
+    );
+    try {
+      await killed.promise;
+      jest.runAllTimers();
+      expect((await run).status).toBe('ok');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('adapter-broken: uvx is not on PATH, and the detail says what provides it', async () => {

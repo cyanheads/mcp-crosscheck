@@ -54,6 +54,13 @@ const FASTAPI_BELOW_0_145: DefaultConstraint = { name: 'fastapi', requirement: '
 const DEFAULT_CONSTRAINTS = [MCP_BELOW_2, FASTAPI_BELOW_0_145];
 
 /**
+ * How long a run waits for the proxy it killed. `exited` settles within its
+ * pipe-drain grace of the end, so a longer wait means the kill never landed,
+ * and the report must not wait on that.
+ */
+const PROXY_END_GRACE_MS = 2_000;
+
+/**
  * The last mcpo release, as the N of its 0.0.N, that needs the defaults: it
  * declares `mcp` and `fastapi` with no upper bound, so an unconstrained resolve
  * breaks every run. 0.0.21 declares `mcp<2` itself and runs on current FastAPI.
@@ -296,7 +303,12 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
     // mcpo's stdio client starts the target in a session of its own, out of the
     // kill's reach until its launcher sees mcpo gone. It holds mcpo's stderr, so
     // this wait keeps the server under test from outliving the run.
-    await proc.exited;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const grace = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PROXY_END_GRACE_MS);
+    });
+    await Promise.race([proc.exited, grace]);
+    clearTimeout(timer);
   }
 }
 
