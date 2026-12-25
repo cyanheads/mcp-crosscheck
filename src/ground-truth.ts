@@ -134,7 +134,10 @@ export async function terminateGroundTruthSession(
   const transport = buildHttpTransport(target);
   const deadline = sessionDeadline(timeoutMs);
   try {
-    await Promise.race([client.connect(transport as Transport), deadline.expired]);
+    await Promise.race([
+      client.connect(transport as Transport, { timeout: timeoutMs }),
+      deadline.expired,
+    ]);
     await Promise.race([transport.terminateSession(), deadline.expired]);
   } finally {
     deadline.cancel();
@@ -153,7 +156,8 @@ async function withClient<T>(
   const { sessionError, transport } = buildTransport(target);
   const deadline = sessionDeadline(timeoutMs, signal);
   try {
-    await Promise.race([client.connect(transport), deadline.expired]);
+    // Without a timeout of its own the SDK gives up on `initialize` after 60 s.
+    await Promise.race([client.connect(transport, { timeout: timeoutMs }), deadline.expired]);
     return await Promise.race([fn(client), deadline.expired]);
   } catch (error) {
     // A Ctrl-C reaches a stdio target too, so its closed connection can surface first.
