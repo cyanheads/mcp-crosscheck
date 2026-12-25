@@ -1,6 +1,6 @@
 {
   "name": "mcp-crosscheck",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Run real MCP clients against your server and diff their rendered tool surface against tools/list. Deterministic — no LLM calls.",
   "type": "module",
   "bin": {
@@ -62,6 +62,11 @@
     "mcp-inspector",
     "codex",
     "claude-code",
+    "gemini-cli",
+    "opencode",
+    "crush",
+    "copilot-cli",
+    "goose",
     "cli",
     "developer-tools"
   ],

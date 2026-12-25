@@ -2,6 +2,21 @@
 
 All notable changes to mcp-crosscheck are documented here.
 
+## 0.4.0 — 2026-12-25
+
+Five more agent CLIs, and captures that stay on loopback.
+
+- New opt-in adapters for Gemini CLI (`gemini`, #10), OpenCode (`opencode`, #33), Crush (`crush`, #62), GitHub Copilot CLI (`copilot`, #60), and Goose (`goose`, #61), over stdio and streamable HTTP. Each starts the real client with a dummy key and its model endpoint on loopback, and reads the first request that carries tools. Goose runs as installed; the other four are installed from npm at their latest or pinned release. A tool a client renames is compared under its advertised name, from a model of that client's rule. `docs/adapters.md` has each client's limits and measurements.
+- `claude-code` accepts HTTP targets. A header value containing `${NAME}` or `${NAME:-default}` is a usage error there (exit 2), because Claude Code would replace it before sending the header.
+- Codex and Claude Code no longer connect beyond loopback during a capture. Codex contacted `github.com`, `api.github.com`, and `chatgpt.com` at startup, and Claude Code `api.anthropic.com`. Every capture-only client now has its proxy variables pointed at the loopback intercept, which refuses those connections; this holds for a client that honors the variables, and is not a network sandbox. The feature flags that decide how Claude Code rewrites schemas come from `api.anthropic.com`, so the adapter now sets them itself.
+- Codex waits for the server under test, for as long as `--timeout`. A server that took more than about a second to start was reported as `handshake-failure`. (#77)
+- Codex reaches an HTTPS server signed by a private certificate authority when `SSL_CERT_FILE` names a bundle that holds it. `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`, and `SSL_CERT_DIR` now pass to every capture-only client for an HTTPS target; before, ground truth connected and the client was reported as `handshake-failure`.
+- Ground truth, Claude Code, and Inspector 2.x wait for a slow server as long as `--timeout`. They gave up on it after 60, 30, and 15 seconds. The MCP SDK inside Inspector still ends `initialize` at 60 seconds, which no flag changes.
+- The text report carries no colour codes when stdout is not a terminal, or when `NO_COLOR` is set, on Node 22.0 to 22.7 as on later releases. (#76)
+- On Windows, Codex and Claude Code captures no longer use your own profile and temp directories.
+- The install step of a Codex run no longer writes to your own `~/.codex`. When it fails, the run stops there as `adapter-broken` with the reason, and the capture that follows it runs offline from your npm cache.
+- For library consumers: `AdapterName` gains the five names, `ToolRenameChange` gains `shortened` (a name cut to a length limit without a hash), `Adapter` gains an optional `artifact`, and each new adapter exports its `…ToolRenames` and `surfaceFrom…Body`. A `switch` or `Record` that is exhaustive over either type needs the new members to compile.
+
 ## 0.3.1 — 2026-12-25
 
 Clean interrupts and readable client errors.
