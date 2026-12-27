@@ -4,7 +4,7 @@ description: >
   Ship a reviewed mcp-crosscheck release PR: final gate, fast-forward `main` to the release branch, cut the annotated tag on the reviewed head, push, publish to npm, create the GitHub release, verify both are live, and close the issues the release resolved. Runs after `git-wrapup` opened the PR and `release-pr-review` returned `finished`. Retries transient network failures; halts with a partial-state report otherwise.
 metadata:
   author: cyanheads
-  version: "1.0"
+  version: "1.1"
   audience: maintainer
   type: workflow
 ---
@@ -14,7 +14,7 @@ metadata:
 - HEAD is on `release/<version>`, pushed, with an open PR whose head SHA equals local HEAD
 - The caller has confirmed the `release-pr-review` pass returned `finished`. Without that confirmation, halt: this skill never decides a review is done
 - `git log main..HEAD --format=%s` contains `chore(release): <version> — <theme>`, with only the review pass's commits above it
-- `package.json` carries `<version>` and `CHANGELOG.md` its `## <version> — YYYY-MM-DD` heading
+- `package.json` carries `<version>`, and `changelog/<major.minor>.x/<version>.md` exists with its `# <version> — YYYY-MM-DD` heading
 - No tag `v<version>` exists yet, and the working tree is clean
 
 If any is missing, halt and say which. Never redo wrapup or review work from inside this skill.
@@ -77,7 +77,7 @@ The subject is the one part written fresh: one short theme, about 60 characters 
 - <grouped minor changes>
 - deps: `@modelcontextprotocol/sdk` ^1.30.1 → ^1.32.2
 
-[CHANGELOG v<version>](https://github.com/cyanheads/mcp-crosscheck/blob/main/CHANGELOG.md) · release PR #<N>
+[CHANGELOG v<version>](https://github.com/cyanheads/mcp-crosscheck/blob/v<version>/changelog/<major.minor>.x/<version>.md) · release PR #<N>
 ```
 
 Write the message to a scratch file outside the repo through a quoted-delimiter heredoc, and tag from the file:
@@ -114,7 +114,7 @@ npm pack --dry-run
 npm publish
 ```
 
-The dry run lists `dist/` (with `dist/cli.js` and `dist/launch-target.js`), `CHANGELOG.md`, and the metadata npm always includes — nothing from `tests/` or `scripts/`. `npm publish` runs `prepublishOnly` → `bun run rebuild`, so the tarball is built from a clean `dist/`. The package is unscoped `mcp-crosscheck`; never add a scope. An OTP prompt from two-factor auth is expected and the maintainer completes it.
+The dry run lists `dist/` (with `dist/cli.js` and `dist/launch-target.js`), `CHANGELOG.md`, `changelog/`, and the metadata npm always includes — nothing from `tests/` or `scripts/`. `npm publish` runs `prepublishOnly` → `bun run rebuild`, so the tarball is built from a clean `dist/`. The package is unscoped `mcp-crosscheck`; never add a scope. An OTP prompt from two-factor auth is expected and the maintainer completes it.
 
 ### 7. Create the GitHub release
 

@@ -37,7 +37,7 @@ bun install
 bun run devcheck
 ```
 
-`devcheck` is the full local gate: Biome with `--write`, typecheck, the production build, the default test suite, the changelog/version check, and the built CLI checks. The default suite is hermetic and never invokes a real client. To run one, set its opt-in lane:
+`devcheck` is the full local gate: Biome with `--write`, typecheck, the production build, the default test suite, the changelog checks (the current version has its `changelog/` file, and the generated `CHANGELOG.md` matches them), and the built CLI checks. The default suite is hermetic and never invokes a real client. To run one, set its opt-in lane:
 
 ```sh
 CROSSCHECK_E2E_NETWORK=1 bun test tests/e2e/inspector.test.ts tests/e2e/mcpo.test.ts

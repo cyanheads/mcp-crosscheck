@@ -14,7 +14,7 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist/", "CHANGELOG.md"],
+  "files": ["dist/", "CHANGELOG.md", "changelog/"],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/cyanheads/mcp-crosscheck.git"
@@ -33,6 +33,8 @@
     "test": "bun test",
     "fixture-server": "bun tests/fixture-server/server.ts",
     "list-skills": "bun run scripts/list-skills.ts",
+    "changelog:build": "bun run scripts/build-changelog.ts",
+    "changelog:check": "bun run scripts/build-changelog.ts --check",
     "devcheck": "bun run scripts/devcheck.ts",
     "prepublishOnly": "bun run rebuild"
   },

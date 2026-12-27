@@ -13,7 +13,7 @@ bun install
 bun run devcheck   # the gate — run before declaring any work complete
 ```
 
-`devcheck` (`scripts/devcheck.ts`) runs Biome with `--write --error-on-warnings`, typecheck, build, the full test suite, the CHANGELOG-carries-current-version check, the `dist/cli.js` shebang check, and a check that `dist/launch-target.js` was built. Warnings are failures. Run it raw — it auto-fixes formatting, so filtering its output hides what it changed.
+`devcheck` (`scripts/devcheck.ts`) runs Biome with `--write --error-on-warnings`, typecheck, build, the full test suite, a check that the current version has its changelog file, `changelog:check`, the `dist/cli.js` shebang check, and a check that `dist/launch-target.js` was built. Warnings are failures. Run it raw — it auto-fixes formatting, so filtering its output hides what it changed.
 
 Runtime code under `src/` must stay Node-compatible; Bun-only APIs belong in tests and `scripts/`.
 
@@ -59,7 +59,7 @@ Community files live in `.github/`: `CONTRIBUTING.md` (issues are the contributi
 
 ## Releasing
 
-Version lands in `package.json` and a matching `## x.y.z` CHANGELOG heading — devcheck enforces the pair.
+Version lands in `package.json` and a matching `changelog/<major.minor>.x/<version>.md`, based on `changelog/template.md`. `CHANGELOG.md` is the index `bun run changelog:build` generates from those files — never edit it by hand. devcheck fails when the version has no file or the index is out of sync.
 
 ## Publishing
 

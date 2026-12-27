@@ -4,7 +4,7 @@ description: >
   Land working-tree changes in mcp-crosscheck as a stack of logical commits, and, when the work ships, carry it to an open release PR — branch, per-commit snapshot gate, version and changelog, release commit, PR body. Stops at the open PR; `release-pr-review` and `release-and-publish` take it from there.
 metadata:
   author: cyanheads
-  version: "1.3"
+  version: "1.4"
   audience: maintainer
   type: workflow
 ---
@@ -91,13 +91,13 @@ A dependency bump is its own `chore(deps)` commit carrying `package.json` and `b
 ### 3. Version and changelog
 
 1. **Version.** `package.json` `version`, to the value in the brief.
-2. **CHANGELOG.** A new `## x.y.z — YYYY-MM-DD` heading, a one-line theme, then flat bullets naming each behavior change and its issue numbers. Never `[Unreleased]`, never a rewrite of an earlier entry. Dependency moves name the package and the arrow: `zod` ^4.6.5 → ^4.6.7.
+2. **Changelog.** Copy `changelog/template.md` to `changelog/<major.minor>.x/<version>.md` and fill it in: the frontmatter, with the release's one-line theme as `summary`; the `# x.y.z — YYYY-MM-DD` heading; then bullets under the template's sections naming each behavior change and its issues. Never `[Unreleased]`, never a rewrite of an earlier entry. Dependency moves name the package and the arrow: `zod` ^4.6.5 → ^4.6.7. Then run `bun run changelog:build`: it regenerates `CHANGELOG.md`, the index, which is never edited by hand.
 3. **Other version-bearing text.** `rg -n "<previous-version>" README.md CLAUDE.md docs/` — resolve each hit; a historical mention stays.
-4. **Gate again.** `bun run devcheck` — its changelog step fails when the heading does not match `package.json`.
+4. **Gate again.** `bun run devcheck` — its changelog steps fail when the version in `package.json` has no changelog file or `CHANGELOG.md` is out of sync.
 
 ### 4. Release commit
 
-One commit on top of the work stack carrying only the release artifacts — `package.json`, `CHANGELOG.md`, and any doc whose only change is the version:
+One commit on top of the work stack carrying only the release artifacts — `package.json`, `changelog/<major.minor>.x/<version>.md`, `CHANGELOG.md`, and any doc whose only change is the version:
 
 ```sh
 git add <release-artifact-paths>
@@ -118,7 +118,7 @@ Title: the release commit's subject, verbatim. Body: always through `--body-file
 The body is the release digest. Its `## Changes` bullets and final link become the annotated tag's body verbatim at release time, so this is where the release notes get reviewed:
 
 ```
-<theme — the CHANGELOG entry's one-line theme>
+<theme — the changelog entry's `summary`>
 
 ## Changes
 
@@ -133,14 +133,14 @@ The body is the release digest. Its `## Changes` bullets and final link become t
 - `bun run rebuild`: exit 0
 - <each opt-in lane run, with the client version it resolved>
 
-[CHANGELOG v<version>](https://github.com/cyanheads/mcp-crosscheck/blob/main/CHANGELOG.md)
+[CHANGELOG v<version>](https://github.com/cyanheads/mcp-crosscheck/blob/v<version>/changelog/<major.minor>.x/<version>.md)
 ```
 
-- **`## Changes` is a headline digest of the CHANGELOG entry**: flat bullets, no section headers; every change the entry names stays visible, minor ones sharing one grouped bullet; deps on one line; no narrative, no marketing adjectives. Every claim traces to the diff and to the entry.
+- **`## Changes` is a headline digest of the changelog entry**: flat bullets, no section headers; every change the entry names stays visible, minor ones sharing one grouped bullet; deps on one line; no narrative, no marketing adjectives. Every claim traces to the diff and to the entry.
 - **Issue references are bare `(#N)` backlinks.** A closing keyword would close the issue on merge, before its close-out comment.
-- **Outside reporters are thanked on their own bullet**, `(#N, thanks @user!)`, as the CHANGELOG entry does.
+- **Outside reporters are thanked on their own bullet**, `(#N, thanks @user!)`, as the changelog entry does.
 - **`## Gates` is the one release surface that carries gate results.** It never enters the tag.
-- **The changelog link is the last line**, with a blank line above it.
+- **The changelog link is the last line**, with a blank line above it. It names the version's file at the tag, so it resolves once the tag is pushed.
 
 ### 6. Stop
 
@@ -162,5 +162,5 @@ Report the PR URL, the branch, and the commit stack (`git log --oneline main..HE
 - [ ] Commits grouped by concern, conventional, issue-referenced without closing keywords, committed by pathspec
 - [ ] Release only: `release/<version>` created before the first commit; no conflicting branch or PR
 - [ ] Release only: each commit checked in a temporary-index snapshot before it landed
-- [ ] Release only: `package.json` version and `## x.y.z` CHANGELOG heading match; release commit on top
+- [ ] Release only: the `package.json` version has its `changelog/<major.minor>.x/<version>.md`, and `CHANGELOG.md` is regenerated; release commit on top
 - [ ] Release only: branch pushed, PR open with the digest body and assigned; nothing tagged, `main` untouched

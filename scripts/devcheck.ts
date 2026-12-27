@@ -39,15 +39,14 @@ const steps: Step[] = [
   {
     name: 'Changelog carries the current version',
     run: () => {
-      try {
-        const changelog = readFileSync('CHANGELOG.md', 'utf8');
-        return changelog.includes(`## ${pkg.version}`)
-          ? { ok: true }
-          : { detail: `CHANGELOG.md has no "## ${pkg.version}" heading`, ok: false };
-      } catch {
-        return { detail: 'CHANGELOG.md is missing', ok: false };
-      }
+      const series = pkg.version.split('.').slice(0, 2).join('.');
+      const entry = `changelog/${series}.x/${pkg.version}.md`;
+      return existsSync(entry) ? { ok: true } : { detail: `${entry} is missing`, ok: false };
     },
+  },
+  {
+    name: 'CHANGELOG.md matches changelog/',
+    run: () => shell('bun', ['run', 'changelog:check']),
   },
   {
     name: 'CLI bin is intact',
