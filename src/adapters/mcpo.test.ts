@@ -394,11 +394,11 @@ describe('mcpo', () => {
     );
   });
 
-  test('unpinned: uv resolves the bare name once and the spawn carries exactly that release', async () => {
+  test('unpinned: uvx names the release it installs once and the spawn carries exactly that one', async () => {
     const calls: string[][] = [];
     const lookups: CaptureCall[] = [];
     const spawn = openApiSpawn(OPENAPI_DOC, calls);
-    const exec = installedExec(spawn, { stdout: 'mcpo==0.0.21\n' }, lookups);
+    const exec = installedExec(spawn, { stdout: '0.0.21\n' }, lookups);
     const result = await mcpoAdapter.run(context(exec, { pins: {} }));
     expect(result.status).toBe('ok');
     expect(result.resolvedVersion).toBe('0.0.21');
@@ -408,16 +408,20 @@ describe('mcpo', () => {
 
     expect(lookups).toHaveLength(1);
     const { args, command } = lookups[0]!;
-    expect([command, ...args.slice(0, 2)]).toEqual(['uv', 'pip', 'compile']);
-    expect(await readFile(args[2]!, 'utf8')).toBe('mcpo\n');
-    // Without it uv reads an activated virtual environment, whose Python can rule every release out.
-    expect(args).toContain('--system');
+    // `@latest`: for a bare name uvx takes a `uv tool install`-ed copy, whatever its version.
+    expect([command, ...args.slice(0, 4)]).toEqual([
+      'uvx',
+      '--from',
+      'mcpo@latest',
+      'python',
+      '-c',
+    ]);
   });
 
   test('unpinned with a failed lookup spawns mcpo@latest and reports no version', async () => {
     for (const answer of [
       { code: 1, stderr: 'error: No solution found when resolving dependencies' },
-      { code: null, spawnErrorCode: 'ENOENT', stderr: 'Error: spawn uv ENOENT' },
+      { code: null, spawnErrorCode: 'ENOENT', stderr: 'Error: spawn uvx ENOENT' },
     ]) {
       const calls: string[][] = [];
       const result = await mcpoAdapter.run(
@@ -452,6 +456,7 @@ describe('mcpo', () => {
     const endings: [string, true | undefined][] = [
       ['error: No solution found when resolving tool dependencies\n  cause: Because …', true],
       ['  × No solution found when resolving tool dependencies:\n  ╰─▶ Because …', true],
+      ['\u001b[1m\u001b[31merror\u001b[39m\u001b[0m\u001b[1m:\u001b[0m No solution found', true],
       // mcpo ran: a schema it cannot convert ends it too.
       [
         "Installed 41 packages in 90ms\nTraceback (most recent call last):\nKeyError: '#'",

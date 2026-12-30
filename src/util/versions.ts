@@ -8,9 +8,6 @@
  * no version. An aborted `signal` is no such failure: the lookup rejects with
  * its reason.
  */
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
 import type { Exec, ExecResult } from './exec.js';
 
 /**
@@ -59,33 +56,23 @@ export async function npmLatestAllowedVersion(
 }
 
 /**
- * The release of a Python package that an unpinned `uvx` would install, from
- * uv's own resolution of the bare name. It follows the caller's uv settings,
- * the package index and `exclude-newer` among them. `--system` leaves an
- * activated virtual environment out of it, as `uvx` does: its Python could be
- * too old for every release.
+ * The release of a Python package that an unpinned `uvx` runs, as the package
+ * `uvx` installed for it says. That follows the caller's uv settings, the
+ * package index and `exclude-newer` among them, and fetches a newer Python when
+ * the one at hand is too old for the package, where `uv pip compile` finds no
+ * release at all. The `uvx` that follows finds the install in uv's cache.
  */
-export async function uvLatestVersion(
+export async function uvxLatestVersion(
   pkg: string,
   workDir: string,
   exec: Exec,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const requirements = join(workDir, `${pkg}.in`);
-  await writeFile(requirements, `${pkg}\n`);
-  const result = await exec.capture(
-    'uv',
-    [
-      'pip',
-      'compile',
-      requirements,
-      '--system',
-      '--no-deps',
-      '--no-header',
-      '--no-annotate',
-      '--quiet',
-    ],
-    { cwd: workDir, signal, timeoutMs: 15_000 },
-  );
-  return result.stdout.match(/==(\S+)/)?.[1] ?? null;
+  const print = `from importlib.metadata import version; print(version("${pkg}"))`;
+  const result = await exec.capture('uvx', ['--from', `${pkg}@latest`, 'python', '-c', print], {
+    cwd: workDir,
+    signal,
+    timeoutMs: 60_000,
+  });
+  return result.stdout.trim().match(/^\d\S*$/)?.[0] ?? null;
 }

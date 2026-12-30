@@ -4,8 +4,8 @@
  * the target, reads the generated openapi.json as the rendered surface, and
  * optionally round-trips the canary as a live POST. Requires `uv` on PATH.
  *
- * An unpinned run has uv resolve latest once, under the caller's own index and
- * release-age settings, and spawns exactly that release, so a
+ * An unpinned run has `uvx` install latest once, under the caller's own index
+ * and release-age settings, and spawns exactly that release, so a
  * `uv tool install`-ed copy of another version never runs in its place. The
  * proxy itself runs with the caller's environment; a stdio target arrives as
  * the launcher command line (src/launch-target.ts), which applies the target's
@@ -13,6 +13,7 @@
  */
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 import {
   isRecord,
@@ -31,7 +32,7 @@ import type {
 } from '../types.js';
 import { type ChildExit, type Exec, excerpt, nodeExec } from '../util/exec.js';
 import { type FetchJsonResult, fetchJson, getFreePort, waitForReady } from '../util/net.js';
-import { uvLatestVersion } from '../util/versions.js';
+import { uvxLatestVersion } from '../util/versions.js';
 
 /** The raw capture this adapter saves in the artifacts directory. */
 const ARTIFACT = 'mcpo.openapi.json';
@@ -170,18 +171,20 @@ function toolFromPath(path: string, item: unknown, doc: unknown): RenderedTool |
   return tool;
 }
 
-/** The pin, or latest as uv resolves it; null when the lookup fails, and the run spawns `mcpo@latest`. */
+/** The pin, or latest as `uvx` installs it; null when the lookup fails, and the run spawns `mcpo@latest`. */
 function resolveVersion(ctx: AdapterContext, exec: Exec): Promise<string | null> {
   const pin = ctx.pins.mcpo;
   return pin === undefined
-    ? uvLatestVersion('mcpo', ctx.workDir, exec, ctx.signal)
+    ? uvxLatestVersion('mcpo', ctx.workDir, exec, ctx.signal)
     : Promise.resolve(pin);
 }
 
 /**
  * An error of uv's own as the first thing on stderr (`error: …`, or `× …` from
  * older releases): `uvx` failed before it started mcpo. Once mcpo has started,
- * uv's install summary or mcpo's own output comes first.
+ * uv's install summary or mcpo's own output comes first, except that a caller's
+ * `LOG_LEVEL` can quiet mcpo and leave a stdio target's own `error:` on top.
+ * The target's launcher settles that case (`withProvenStart` in src/run.ts).
  */
 const UVX_FAILURE = /^\s*(?:error: |× )/;
 
@@ -284,7 +287,8 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
     if (failure !== null) {
       if (!proc.hasExited()) return failed('handshake-failure', failure);
       const exit = await proc.exited;
-      const stderr = proc.stderrTail();
+      // uv colours its errors under `FORCE_COLOR`, which CI often sets.
+      const stderr = stripVTControlCharacters(proc.stderrTail());
       const neverStarted = exit.spawnErrorCode !== undefined || UVX_FAILURE.test(stderr);
       return {
         ...failed('adapter-broken', exitedDetail(ctx, exit, stderr)),
