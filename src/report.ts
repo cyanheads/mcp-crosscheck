@@ -142,6 +142,9 @@ export function renderHumanReport(input: RunReport): string {
     lines.push('');
   }
 
+  const { clientFailCount } = report.summary;
+  const neverStarted =
+    clientFailCount === 0 ? '' : ` (${clientFailCount} from a client that never started)`;
   const summary = report.pass
     ? paint(
         ['green', 'bold'],
@@ -149,7 +152,7 @@ export function renderHumanReport(input: RunReport): string {
       )
     : paint(
         ['red', 'bold'],
-        `FAIL — ${truncated === '' ? '' : `${truncated}; `}${report.failCount} new failure(s), ${report.infoCount} new info note(s), ${report.acknowledgedCount} acknowledged, ${report.staleCount} stale across ${report.adapters.length} adapter(s)`,
+        `FAIL — ${truncated === '' ? '' : `${truncated}; `}${report.failCount} new failure(s)${neverStarted}, ${report.infoCount} new info note(s), ${report.acknowledgedCount} acknowledged, ${report.staleCount} stale across ${report.adapters.length} adapter(s)`,
       );
   lines.push(summary);
   return lines.join('\n');

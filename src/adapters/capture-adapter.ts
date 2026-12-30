@@ -113,6 +113,11 @@ function failed(status: AdapterRunResult['status'], statusDetail: string): Finis
   return { canary: null, status, statusDetail, surface: null };
 }
 
+/** The result of a client that never ran against the server. */
+function neverStarted(statusDetail: string): Finished {
+  return { ...failed('adapter-broken', statusDetail), neverStarted: true };
+}
+
 /** The result of a client that exited before any tools-bearing request. */
 function exitedResult(
   client: CaptureClient,
@@ -124,10 +129,7 @@ function exitedResult(
   const { name } = client;
   if (exit.spawnErrorCode !== undefined) {
     const code = exit.spawnErrorCode;
-    return failed(
-      'adapter-broken',
-      notStartedDetail({ code, missing, name, redact, text: stderrTail }),
-    );
+    return neverStarted(notStartedDetail({ code, missing, name, redact, text: stderrTail }));
   }
   const refusal = client.handshakeFailure?.(stderrTail) ?? null;
   if (refusal !== null) {
@@ -197,11 +199,11 @@ async function runCapture(
     ...finished,
   });
 
-  if (resolution.kind === 'unavailable') return finish(failed('adapter-broken', resolution.detail));
+  if (resolution.kind === 'unavailable') return finish(neverStarted(resolution.detail));
   const resolved = resolution.client;
   const path = process.env.PATH;
   if (path === undefined || path === '') {
-    return finish(failed('adapter-broken', `PATH is required to launch ${name}`));
+    return finish(neverStarted(`PATH is required to launch ${name}`));
   }
 
   // A short name: some platforms cap a Unix socket's whole path at 104 bytes, and a client may put one here.

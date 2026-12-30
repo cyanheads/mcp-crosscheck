@@ -38,6 +38,9 @@ describe('CLI process lane', () => {
       'Adapters: inspector, mcpo, codex, claude-code, gemini, opencode, crush, copilot, goose.',
     );
     expect(result.stdout).toContain(' Default: inspector,mcpo.');
+    expect(result.stdout).toContain(
+      'Exit codes: 0 pass · 1 failures · 2 usage error · 3 a client never started',
+    );
   });
 
   test('--help names every artifact file and marks --env stdio only', async () => {
@@ -332,10 +335,11 @@ describe('CLI process lane', () => {
           60_000,
           { PATH: emptyPath },
         );
-        expect(result.code).toBe(1);
+        expect(result.code).toBe(3);
         const report = JSON.parse(result.stdout) as RunReport;
         expect(report.reportVersion).toBe(1);
         expect(report.adapters.map((adapter) => adapter.status)).toEqual(['adapter-broken']);
+        expect(report.summary).toEqual({ clientFailCount: 1, serverFailCount: 0 });
       } finally {
         await rm(emptyPath, { force: true, recursive: true });
       }
@@ -377,7 +381,78 @@ describe('CLI process lane', () => {
     expect(result.stderr).toContain('not advertised by the server');
   });
 
-  test('exits 2 when the canary result violates its output schema, before any adapter runs', async () => {
+  describe.skipIf(process.platform === 'win32')(
+    'a client that never started beside one that did',
+    () => {
+      const TOOL = { properties: { a: { type: 'string' }, b: { type: 'string' } }, type: 'object' };
+      const scenarios = [
+        {
+          code: 3,
+          name: 'exits 3 when the one that ran found nothing wrong',
+          rendered: TOOL,
+          summary: { clientFailCount: 1, serverFailCount: 0 },
+        },
+        {
+          code: 1,
+          name: 'exits 1 when the one that ran found a dropped property',
+          rendered: { ...TOOL, properties: { a: { type: 'string' } } },
+          summary: { clientFailCount: 1, serverFailCount: 1 },
+        },
+      ];
+      for (const { code, name, rendered, summary } of scenarios) {
+        test(name, async () => {
+          const dir = await mkdtemp(join(tmpdir(), 'crosscheck-exit-status-'));
+          try {
+            // The only command on PATH: an Inspector that renders `rendered`. No `claude` is there.
+            const output = JSON.stringify({ tools: [{ inputSchema: rendered, name: 'pair' }] });
+            await writeFile(join(dir, 'npx'), `#!/bin/sh\necho '${output}'\n`, { mode: 0o755 });
+            const result = await runCli(
+              [
+                '--json',
+                '--adapters',
+                'inspector,claude-code',
+                '--pin',
+                `inspector=${INSPECTOR_PIN}`,
+                '--env',
+                `MCP_FIXTURE_TOOLS=${JSON.stringify([{ inputSchema: TOOL, name: 'pair' }])}`,
+                '--',
+                process.execPath,
+                FIXTURE_SERVER,
+              ],
+              60_000,
+              { PATH: dir },
+            );
+            expect(result.code).toBe(code);
+            expect((JSON.parse(result.stdout) as RunReport).summary).toEqual(summary);
+          } finally {
+            await rm(dir, { force: true, recursive: true });
+          }
+        }, 30_000);
+      }
+    },
+  );
+
+  test("exits 1 when the canary's tool answers with an error: the server failed it", async () => {
+    const result = await runCli([
+      '--json',
+      '--adapters',
+      'claude-code',
+      '--canary',
+      CANARY_FLAG,
+      '--env',
+      'MCP_FIXTURE_CALL_ERROR=database is down',
+      '--',
+      process.execPath,
+      FIXTURE_SERVER,
+    ]);
+    expect(result.code).toBe(1);
+    const { error } = JSON.parse(result.stdout) as ErrorReport;
+    expect(error.kind).toBe('runtime');
+    expect(error.message).toContain('database is down');
+    expect(result.stderr).not.toContain('running adapter');
+  }, 30_000);
+
+  test('exits 1 when the canary result violates its output schema, before any adapter runs', async () => {
     // An empty PATH would make the installed-client lookup fail, had the adapter been reached.
     const emptyPath = await mkdtemp(join(tmpdir(), 'crosscheck-empty-path-'));
     try {
@@ -396,7 +471,7 @@ describe('CLI process lane', () => {
         60_000,
         { PATH: emptyPath },
       );
-      expect(result.code).toBe(2);
+      expect(result.code).toBe(1);
       expect(result.stderr).toContain("Structured content does not match the tool's output schema");
       expect(result.stderr).not.toContain('running adapter');
     } finally {

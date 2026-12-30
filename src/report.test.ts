@@ -42,7 +42,7 @@ function adapterReport(result: AdapterRunResult, renames?: ToolRenameMap): Adapt
   };
 }
 
-function runReport(adapters: AdapterReport[]): RunReport {
+function runReport(adapters: AdapterReport[], clientFailCount = 0): RunReport {
   const findings = adapters.flatMap((adapter) => adapter.newFindings);
   const failCount = findings.filter((finding) => finding.severity === 'fail').length;
   return {
@@ -65,6 +65,7 @@ function runReport(adapters: AdapterReport[]): RunReport {
     pass: failCount === 0,
     reportVersion: 1,
     staleCount: 0,
+    summary: { clientFailCount, serverFailCount: failCount - clientFailCount },
     target: { args: ['server.js'], command: 'node', kind: 'stdio' },
   };
 }
@@ -96,6 +97,23 @@ const report = runReport([
     new Map([['files.read', { change: 'sanitized', kind: 'renamed', rendered: 'files_read' }]]),
   ),
 ]);
+
+test('the closing line says how many failures come from a client that never started', () => {
+  const missing: AdapterRunResult = {
+    adapter: 'mcpo',
+    canary: null,
+    durationMs: 10,
+    neverStarted: true,
+    resolvedVersion: null,
+    status: 'adapter-broken',
+    statusDetail: 'uvx is not on PATH',
+    surface: null,
+  };
+  const human = renderHumanReport(runReport([...report.adapters, adapterReport(missing)], 1));
+  expect(stripVTControlCharacters(human).split('\n').at(-1)).toBe(
+    'FAIL — 2 new failure(s) (1 from a client that never started), 1 new info note(s), 0 acknowledged, 0 stale across 3 adapter(s)',
+  );
+});
 
 describe('capture failures and renamed tools in both report surfaces', () => {
   test('the human report fails the capture and records the rename as info', () => {

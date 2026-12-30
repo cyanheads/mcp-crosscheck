@@ -702,7 +702,10 @@ export function buildFindings(
         detail: `adapter failed to launch (resolved version: ${result.resolvedVersion ?? 'unknown'})${
           result.statusDetail === null ? '' : ` — ${result.statusDetail}`
         }`,
-        evidence: { kind: 'adapter-broken' },
+        evidence: {
+          kind: 'adapter-broken',
+          ...(result.neverStarted === true ? { neverStarted: true } : {}),
+        },
         path: null,
         rule: 'adapter-broken',
         severity: 'fail',

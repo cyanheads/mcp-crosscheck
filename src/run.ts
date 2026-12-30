@@ -52,10 +52,7 @@ import type {
 import type { Exec } from './util/exec.js';
 import { VERSION } from './version.js';
 
-/**
- * Raised for caller mistakes (bad flags, bad canary spec) and for a canary
- * that fails its ground-truth preflight, whichever side is at fault — CLI exit code 2.
- */
+/** Raised for caller mistakes, such as a bad flag or a canary naming a tool the server does not advertise — CLI exit code 2. */
 export class CrosscheckUsageError extends Error {}
 
 /**
@@ -287,7 +284,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
       }
       groundTruthCanary = await runGroundTruthCanary(target, canary, timeoutMs, signal);
       if (groundTruthCanary.ok !== true) {
-        throw new CrosscheckUsageError(
+        throw new Error(
           `canary ${canary.tool} failed through the official MCP SDK client, before any adapter ran${
             groundTruthCanary.detail === null ? '' : `: ${groundTruthCanary.detail}`
           }`,
@@ -368,6 +365,9 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
 
     const allFindings = adapterReports.flatMap((adapter) => adapter.newFindings);
     const failCount = allFindings.filter((finding) => finding.severity === 'fail').length;
+    const clientFailCount = allFindings.filter(
+      ({ evidence }) => evidence.kind === 'adapter-broken' && evidence.neverStarted === true,
+    ).length;
     // Ground-truth notes are info tier by type: they count as info and never change `pass`.
     const notes = groundTruthFindings(groundTruth.tools);
     const infoCount =
@@ -402,6 +402,7 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
       pass: failCount === 0 && truncation === null,
       reportVersion: 1,
       staleCount: baselineDiagnostics.length,
+      summary: { clientFailCount, serverFailCount: failCount - clientFailCount },
       target: reportTarget,
     };
     // One pass over the report's free text; identities reached the baseline unredacted above.

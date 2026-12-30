@@ -2612,6 +2612,20 @@ describe('buildFindings', () => {
     expect(findings[0]?.rule).toBe('adapter-broken');
     expect(findings[0]?.detail).toContain('0.0.20');
     expect(findings[0]?.detail).toContain('ImportError');
+    expect(findings[0]?.evidence).toEqual({ kind: 'adapter-broken' });
+  });
+
+  test('adapter-broken evidence says when the client never started', () => {
+    const result: AdapterRunResult = {
+      ...base,
+      neverStarted: true,
+      status: 'adapter-broken',
+      statusDetail: 'uvx is not on PATH',
+      surface: null,
+    };
+    expect(buildFindings([gtTool], result).map(({ evidence }) => evidence)).toEqual([
+      { kind: 'adapter-broken', neverStarted: true },
+    ]);
   });
 
   test('handshake-failure collapses to a single fail finding', () => {

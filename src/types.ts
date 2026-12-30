@@ -179,7 +179,7 @@ export type ToolRenameChange = 'hashed' | 'sanitized' | 'shortened';
 
 /** Stable machine facts carried by a finding; human `detail` is never an identity source. */
 export type FindingEvidence =
-  | { kind: 'adapter-broken' }
+  | { kind: 'adapter-broken'; neverStarted?: true }
   | { kind: 'anyof-ignored' }
   | { kind: 'canary-failed' }
   | { kind: 'capture-failure' }
@@ -310,6 +310,14 @@ export interface AdapterRunResult {
    * truth lists a tool, a clean empty surface when it lists none.
    */
   emptyCapture?: { detail: string };
+  /**
+   * Set only on an `adapter-broken` result whose client never ran against the
+   * server: its runner is not on PATH, the OS refused to start it, or it could
+   * not be installed. Nothing the server does can cause that. A client that
+   * started and then died leaves it unset, because a schema it cannot convert
+   * can kill it.
+   */
+  neverStarted?: true;
   /** Resolved version of the client actually exercised — latest floats, so every run records it. */
   resolvedVersion: string | null;
   /**
@@ -437,6 +445,13 @@ export interface RunReport {
   /** Shape version of this report contract; bumps only on an incompatible change. */
   reportVersion: 1;
   staleCount: number;
+  /** `failCount`, split by what the CLI's exit status separates. */
+  summary: {
+    /** Failures of a client that never started (`neverStarted` evidence). */
+    clientFailCount: number;
+    /** Every other failure: one the server under test can have caused. */
+    serverFailCount: number;
+  };
   target: { kind: 'stdio'; command: string; args: string[] } | { kind: 'http'; url: string };
 }
 

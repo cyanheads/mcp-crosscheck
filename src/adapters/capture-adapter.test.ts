@@ -206,6 +206,7 @@ describe('captureAdapter', () => {
         null,
         1,
       ]);
+      expect(result.neverStarted).toBe(ending.spawnErrorCode === undefined ? undefined : true);
     });
   }
 
@@ -287,6 +288,7 @@ describe('captureAdapter', () => {
       'no such release',
       '9.9.9',
     ]);
+    expect(result.neverStarted).toBe(true);
   });
 });
 

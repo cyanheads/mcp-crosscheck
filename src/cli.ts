@@ -2,8 +2,9 @@
 /**
  * @file src/cli.ts
  * CLI entry: argument parsing, progress on stderr, report on stdout.
- * Exit codes: 0 = pass, 1 = failures (or fatal error), 2 = usage error. A run
- * interrupted by SIGINT, SIGTERM, or SIGHUP cleans up, then ends by that signal.
+ * Exit codes: 0 = pass, 1 = failures (or fatal error), 2 = usage error, 3 = a
+ * client never started and nothing else failed. A run interrupted by SIGINT,
+ * SIGTERM, or SIGHUP cleans up, then ends by that signal.
  * With `--json`, every run writes exactly one JSON document to stdout.
  */
 import { writeFile } from 'node:fs/promises';
@@ -79,7 +80,8 @@ Flags:
   -h, --help           This help.
   -V, --version        Print version.
 
-Exit codes: 0 pass · 1 failures · 2 usage error.
+Exit codes: 0 pass · 1 failures · 2 usage error · 3 a client never started (its runner
+is missing, or its install failed) and nothing else failed.
 Ctrl-C, SIGTERM, or a closed terminal (SIGHUP) stops the running client, removes
 the run's scratch files, and ends with the signal's own status (130, 143, 129).
 Another one more than a second later ends at once.`;
@@ -269,6 +271,12 @@ async function endProcess(end: number | NodeJS.Signals): Promise<void> {
   process.kill(process.pid, end);
 }
 
+/** A finished run's exit code. 3 needs every failure to be a client that never started, and `tools/list` read to its end. */
+function reportExitCode({ groundTruth, pass, summary }: RunReport): number {
+  if (pass) return 0;
+  return summary.serverFailCount === 0 && groundTruth.truncation === null ? 3 : 1;
+}
+
 /** Run the CLI. Resolves with its exit code, or with the signal that interrupted the run. */
 async function main(args: string[]): Promise<number | NodeJS.Signals> {
   const json = jsonRequested(args);
@@ -353,7 +361,7 @@ async function main(args: string[]): Promise<number | NodeJS.Signals> {
       await writeFile(join(values.artifacts, 'report.json'), toJsonReport(report));
     }
     console.log(json ? toJsonReport(report) : renderHumanReport(report));
-    return report.pass ? 0 : 1;
+    return reportExitCode(report);
   } catch (error) {
     const usage = error instanceof CrosscheckUsageError;
     const message = redact(error instanceof Error ? error.message : String(error));

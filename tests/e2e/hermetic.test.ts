@@ -715,7 +715,8 @@ describe('hermetic core: protected streamable-http', () => {
           () => null,
           (reason: unknown) => reason,
         );
-        expect(error).toBeInstanceOf(CrosscheckUsageError);
+        // The server failed its own tool call: that is no mistake of the caller's.
+        expect(error).not.toBeInstanceOf(CrosscheckUsageError);
         expect((error as Error).message).toContain('before any adapter ran');
         expectRedacted((error as Error).message, value);
       } finally {
@@ -958,7 +959,7 @@ describe('hermetic core: ground-truth canary', () => {
       () => null,
       (reason: unknown) => reason,
     );
-    expect(error).toBeInstanceOf(CrosscheckUsageError);
+    expect(error).not.toBeInstanceOf(CrosscheckUsageError);
     expect((error as Error).message).toContain(OUTPUT_MISMATCH);
     expect((error as Error).message).not.toContain('fix the canary spec');
   });

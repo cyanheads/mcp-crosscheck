@@ -40,6 +40,7 @@ function reportWith(adapterFindings: Finding[], groundTruth: Partial<RunReport['
     pass: false,
     reportVersion: 1,
     staleCount: 0,
+    summary: { clientFailCount: 0, serverFailCount: 0 },
     target: { kind: 'http', url: 'http://127.0.0.1/mcp' },
   };
   return report;
