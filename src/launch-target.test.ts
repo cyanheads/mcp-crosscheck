@@ -11,7 +11,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { TargetLaunch } from './target.js';
+import { launchMarker, type TargetLaunch } from './target.js';
 
 const LAUNCHER = join(import.meta.dir, 'launch-target.ts');
 
@@ -119,6 +119,13 @@ describe('launch-target', () => {
       cwd: await realpath(dir),
       env: { ONLY_THIS: '1' },
     });
+  });
+
+  test('leaves its marker beside the spec before the target runs', async () => {
+    const specPath = join(dir, `spec-${specCount + 1}.json`);
+    const seen = `console.log(require('node:fs').existsSync(${JSON.stringify(launchMarker(specPath))}))`;
+    const { ended } = await launch({ args: script(seen) });
+    expect((await ended).stdout.trim()).toBe('true');
   });
 
   test('exits with the target exit code', async () => {

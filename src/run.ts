@@ -5,6 +5,7 @@
  * client starts a stdio target through the launcher (src/launch-target.ts),
  * which starts it exactly as ground truth does.
  */
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
@@ -39,10 +40,11 @@ import {
   targetRedactor,
 } from './redact.js';
 import { truncationNote } from './report.js';
-import { targetLaunch } from './target.js';
+import { launchMarker, targetLaunch } from './target.js';
 import type {
   AdapterName,
   AdapterReport,
+  AdapterRunResult,
   AdapterTarget,
   BaselineDocument,
   CanarySpec,
@@ -149,6 +151,18 @@ async function launcherTarget(
   const specPath = join(workDir, LAUNCH_SPEC_NAME);
   await writeFile(specPath, JSON.stringify(targetLaunch(target)), { flag: 'wx', mode: 0o600 });
   return { args: [LAUNCHER, specPath], command: process.execPath, kind: 'stdio' };
+}
+
+/**
+ * `result` without a `neverStarted` that the launcher disproves. An adapter
+ * whose client is installed and started by one command reads the mark from
+ * output the server can write to as well, but only a client that runs starts
+ * the launcher.
+ */
+function withProvenStart(result: AdapterRunResult, marker: string): AdapterRunResult {
+  if (result.neverStarted === undefined || !existsSync(marker)) return result;
+  const { neverStarted: _disproved, ...started } = result;
+  return started;
 }
 
 /**
@@ -294,6 +308,8 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
     }
 
     const adapterTarget = target.kind === 'http' ? target : await launcherTarget(target, workDir);
+    // Never there for an HTTP target, which no launcher starts.
+    const marker = launchMarker(join(workDir, LAUNCH_SPEC_NAME));
     const groundTruthNames = groundTruth.tools.map((tool) => tool.name);
     const adapterReports: AdapterReport[] = [];
     for (const name of options.adapters) {
@@ -301,24 +317,22 @@ export async function runCrosscheck(options: CrosscheckOptions): Promise<RunRepo
       log(`running adapter: ${name}`);
       const adapter = ADAPTERS[name];
       const renames = adapter.toolRenames?.(groundTruthNames);
+      await rm(marker, { force: true });
+      const ran = await adapter.run({
+        artifactsDir,
+        canary,
+        ...(options.exec === undefined ? {} : { exec: options.exec }),
+        log,
+        mcpoWith: options.mcpoWith ?? [],
+        pins: options.pins ?? {},
+        redact,
+        signal,
+        target: adapterTarget,
+        timeoutMs,
+        workDir,
+      });
       // Paired here, not only inside buildFindings, so the status, detail, and tool count agree with the findings.
-      const result = pairEmptyCapture(
-        groundTruth.tools,
-        await adapter.run({
-          artifactsDir,
-          canary,
-          ...(options.exec === undefined ? {} : { exec: options.exec }),
-          log,
-          mcpoWith: options.mcpoWith ?? [],
-          pins: options.pins ?? {},
-          redact,
-          signal,
-          target: adapterTarget,
-          timeoutMs,
-          workDir,
-        }),
-        renames,
-      );
+      const result = pairEmptyCapture(groundTruth.tools, withProvenStart(ran, marker), renames);
       const findings = buildFindings(groundTruth.tools, result, renames);
       adapterReports.push({
         acknowledgedFindings: [],

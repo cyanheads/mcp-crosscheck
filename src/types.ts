@@ -312,10 +312,11 @@ export interface AdapterRunResult {
   emptyCapture?: { detail: string };
   /**
    * Set only on an `adapter-broken` result whose client never ran against the
-   * server: its runner is not on PATH, the OS refused to start it, or it could
-   * not be installed. Nothing the server does can cause that. A client that
-   * started and then died leaves it unset, because a schema it cannot convert
-   * can kill it.
+   * server: its runner is not on PATH, the OS refused to start it, it could not
+   * be installed, or the installed version is not the pinned one. Nothing the
+   * server does can cause that. A client that started and then died leaves it
+   * unset, because a schema it cannot convert can kill it. A run drops the mark
+   * when the target's launcher ran, which only a started client does.
    */
   neverStarted?: true;
   /** Resolved version of the client actually exercised — latest floats, so every run records it. */

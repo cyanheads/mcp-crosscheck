@@ -432,6 +432,48 @@ describe('CLI process lane', () => {
     },
   );
 
+  test.skipIf(process.platform === 'win32')(
+    "exits 1 when a client that ran leaves output that reads like its runner's failed install",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'crosscheck-ran-first-'));
+      try {
+        // Each runner starts the server it is handed, as an installed client does, and then fails.
+        const npx = `"$4" "$5" "$6" </dev/null\necho 'npm error code E404' >&2\nexit 1`;
+        const uvx = `while [ "$1" != -- ]; do shift; done\nshift\n"$@" </dev/null\nexit 3`;
+        await writeFile(join(dir, 'npx'), `#!/bin/sh\n${npx}\n`, { mode: 0o755 });
+        await writeFile(join(dir, 'uvx'), `#!/bin/sh\n${uvx}\n`, { mode: 0o755 });
+        const result = await runCli(
+          [
+            '--json',
+            '--pin',
+            `inspector=${INSPECTOR_PIN}`,
+            '--pin',
+            'mcpo=0.0.24',
+            '--',
+            '/bin/sh',
+            '-c',
+            // mcpo prints nothing above this line when the caller's LOG_LEVEL quiets it.
+            'echo "error: cannot open the database" >&2; exec "$0" "$1"',
+            process.execPath,
+            FIXTURE_SERVER,
+          ],
+          60_000,
+          { PATH: dir },
+        );
+        const report = JSON.parse(result.stdout) as RunReport;
+        expect(report.adapters.map(({ findings }) => findings[0]?.evidence)).toEqual([
+          { kind: 'adapter-broken' },
+          { kind: 'adapter-broken' },
+        ]);
+        expect(report.summary).toEqual({ clientFailCount: 0, serverFailCount: 2 });
+        expect(result.code).toBe(1);
+      } finally {
+        await rm(dir, { force: true, recursive: true });
+      }
+    },
+    30_000,
+  );
+
   test("exits 1 when the canary's tool answers with an error: the server failed it", async () => {
     const result = await runCli([
       '--json',

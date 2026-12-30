@@ -21,6 +21,11 @@ export const TargetLaunchSchema = z.strictObject({
 
 export type TargetLaunch = z.infer<typeof TargetLaunchSchema>;
 
+/** The empty file the launcher leaves beside its spec: proof that a client ran, since nothing else starts it. */
+export function launchMarker(specPath: string): string {
+  return `${specPath}.started`;
+}
+
 /**
  * The target's canonical environment: the variables the SDK's stdio transport
  * inherits by default (`HOME`, `PATH`, and the like on POSIX), read from this

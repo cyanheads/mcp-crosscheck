@@ -10,21 +10,29 @@
  * SIGHUP, SIGINT, and SIGTERM are passed on to the target, and the launcher
  * ends the way the target ended: with its exit code, or by raising the signal
  * that ended it. A launcher orphaned by its client's death stops the target.
+ * Before the target starts, an empty file beside the spec records that a client
+ * got this far (`launchMarker`).
  * A target that cannot be started is one stderr line naming the command, and
  * exit code 127.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 
 import spawn from 'cross-spawn';
 
-import { TargetLaunchSchema } from './target.js';
+import { launchMarker, TargetLaunchSchema } from './target.js';
 
 const FORWARDED_SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
 
 const [specPath] = process.argv.slice(2);
 if (specPath === undefined) throw new Error('usage: launch-target <spec.json>');
 const spec = TargetLaunchSchema.parse(JSON.parse(readFileSync(specPath, 'utf8')));
+
+try {
+  writeFileSync(launchMarker(specPath), '');
+} catch {
+  /* a client may sandbox its servers; the target starts all the same */
+}
 
 const child = spawn(spec.command, spec.args, {
   cwd: spec.cwd,

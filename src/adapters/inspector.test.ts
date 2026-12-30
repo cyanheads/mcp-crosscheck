@@ -42,15 +42,35 @@ describe('inspector', () => {
   });
 
   test("handshake-failure: npm's error is the target's own, under a client that did start", async () => {
-    const stderr = [
-      'npm error code E404',
-      'npm error 404 Not Found - GET https://registry.npmjs.org/some-server - Not found',
-      'npm error A complete log of this run can be found in: /home/x/.npm/_logs/debug-0.log',
-      '{"error":{"code":"server_exited","message":"Connection closed"}}',
-    ].join('\n');
-    const result = await inspectorAdapter.run(context(captureExec({ code: 14, stderr })));
-    expect(result.status).toBe('handshake-failure');
-    expect(result).not.toHaveProperty('neverStarted');
+    // What the client's own npx prints below it: nothing, an update notice, or its verbose log.
+    for (const below of [
+      [],
+      ['npm notice', 'npm notice New major version of npm available! 11.21.3 -> 12.2.3'],
+      ['npm verbose exit 14', 'npm verbose code 14'],
+    ]) {
+      const stderr = [
+        'npm error code E404',
+        'npm error 404 Not Found - GET https://registry.npmjs.org/some-server - Not found',
+        'npm error A complete log of this run can be found in: /home/x/.npm/_logs/debug-0.log',
+        '{"error":{"code":"server_exited","message":"Connection closed"}}',
+        ...below,
+      ].join('\n');
+      const result = await inspectorAdapter.run(context(captureExec({ code: 14, stderr })));
+      expect(result.status).toBe('handshake-failure');
+      expect(result).not.toHaveProperty('neverStarted');
+    }
+  });
+
+  test("neverStarted: npm's own error comes last, whatever npm logs above it and in colour or not", async () => {
+    const log = 'A complete log of this run can be found in: /home/x/.npm/_logs/debug-0.log';
+    for (const stderr of [
+      `npm ERR! code ETARGET\n\nnpm ERR! ${log}\n`,
+      `npm error code ETARGET\nnpm verbose exit 1\nnpm verbose code 1\nnpm error ${log}\n`,
+      `\u001b[1mnpm\u001b[22m \u001b[31merror\u001b[39m ${log}\n`,
+    ]) {
+      const result = await inspectorAdapter.run(context(captureExec({ code: 1, stderr })));
+      expect([result.status, result.neverStarted]).toEqual(['adapter-broken', true]);
+    }
   });
 
   test('handshake-failure: the client ran but the server refused it', async () => {

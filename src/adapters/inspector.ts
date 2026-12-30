@@ -21,6 +21,8 @@
  * string spelled `"123"` would arrive as a number and an empty one would be
  * rejected outright — a healthy server reported as a failed round-trip.
  */
+import { stripVTControlCharacters } from 'node:util';
+
 import { z } from 'zod';
 
 import { renderedPropertiesFromJsonSchema, renderedToolFromJsonSchema } from '../schema.js';
@@ -132,12 +134,15 @@ function spawnFailureDetail(ctx: AdapterContext, result: ExecResult): string | n
 }
 
 /**
- * Whether npm could not install the client: npm then has the last word on
- * stderr. A target that is itself an `npx` command can print the same npm error
- * under a client that did start, but that client reports the lost server below it.
+ * Whether npm could not install the client: the last line on stderr is then
+ * npm's error. A target can print the same error under a client that did start,
+ * but that client reports the lost server below it, and what npm itself adds
+ * after a client that ran (an update notice, its verbose log) is no error.
  */
 function installFailed({ code, stderr }: ExecResult): boolean {
-  return code !== 0 && /^npm err(?:!|or)/im.test(stderr) && /(?:^|\n)npm .*$/i.test(stderr.trim());
+  return (
+    code !== 0 && /(?:^|\n)npm err(?:!|or).*$/i.test(stripVTControlCharacters(stderr).trimEnd())
+  );
 }
 
 /**

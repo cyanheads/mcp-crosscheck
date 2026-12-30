@@ -36,7 +36,7 @@ npx mcp-crosscheck --adapters inspector,mcpo,codex,claude-code,gemini -- node ./
 Requires Node 22 or newer. The mcpo adapter also requires [`uv`](https://docs.astral.sh/uv/) on `PATH`.
 Windows support is verified on Node 22.24.0 with every client except Goose: the built CLI over stdio and streamable HTTP, a server that never answers, and Ctrl-C mid-run, with no process or scratch file left behind.
 
-Exit codes: `0` pass, `1` findings or runtime failure, `2` usage error, `3` a client never started and nothing else failed. A client never started when its runner is missing, the system refused to launch it, or its install failed, none of which the server can cause; a client that started and then died exits `1`. Ctrl-C, SIGTERM, or a closed terminal (SIGHUP) stops the running client, removes the run's scratch files, and ends with the signal's own status (`130`, `143`, `129`).
+Exit codes: `0` pass, `1` findings or runtime failure, `2` usage error, `3` a client never started and nothing else failed. A client never started when its runner is missing, the system refused to launch it, its install failed, or the installed version is not the pinned one, none of which the server can cause; a client that started and then died exits `1`. Ctrl-C, SIGTERM, or a closed terminal (SIGHUP) stops the running client, removes the run's scratch files, and ends with the signal's own status (`130`, `143`, `129`).
 
 ## What it catches
 
