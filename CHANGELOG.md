@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-30 · ⚠️ Breaking
+
+Exit status 3 for a client that never started, so a gate can tell a broken machine from a failing server
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-25
 
 Opt-in adapters for Gemini CLI, OpenCode, Crush, GitHub Copilot CLI, and Goose, and Codex and Claude Code no longer connect beyond loopback during a capture
