@@ -4,6 +4,7 @@
  * leaves reachable for each target, and where header values go.
  */
 import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import type { AdapterTarget } from '../types.js';
 import { captureEnvironment, targetHeaders } from './capture-environment.js';
 
@@ -70,6 +71,10 @@ describe('captureEnvironment', () => {
     const caller = { ...trust, HTTPS_PROXY: 'http://proxy.invalid', NODE_OPTIONS: '--inspect' };
     const https = http('https://mcp.example.com/mcp');
     expect(environment(https, caller)).toEqual({ ...environment(https), ...trust });
+    // The client starts in the scratch directory, where a relative path would name nothing.
+    expect(environment(https, { SSL_CERT_FILE: './ca.pem' }).SSL_CERT_FILE).toBe(
+      join(process.cwd(), 'ca.pem'),
+    );
     for (const target of [STDIO, http('http://mcp.example.com/mcp')]) {
       expect(environment(target, caller)).toEqual(environment(target));
     }

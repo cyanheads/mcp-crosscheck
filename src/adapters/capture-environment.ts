@@ -14,19 +14,10 @@
  * with ground truth's environment.
  */
 import type { AdapterTarget } from '../types.js';
+import { certificateSettings } from '../util/certificates.js';
 
 const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'];
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
-/**
- * Which certificate authorities a program trusts: the first two are read by
- * Node, the others by OpenSSL and by clients written in Rust and Go.
- */
-const TRUST_VARIABLES = [
-  'NODE_EXTRA_CA_CERTS',
-  'NODE_USE_SYSTEM_CA',
-  'SSL_CERT_DIR',
-  'SSL_CERT_FILE',
-];
 
 /** One HTTP target header as a client configuration refers to it: its value is in `variable`, and only there. */
 export interface TargetHeader {
@@ -88,12 +79,7 @@ function directHosts(target: AdapterTarget): string {
  */
 function trustSettings(target: AdapterTarget, caller: NodeJS.ProcessEnv): Record<string, string> {
   if (target.kind !== 'http' || new URL(target.url).protocol !== 'https:') return {};
-  return Object.fromEntries(
-    TRUST_VARIABLES.flatMap((name) => {
-      const value = caller[name];
-      return value === undefined ? [] : [[name, value]];
-    }),
-  );
+  return certificateSettings(caller);
 }
 
 /**

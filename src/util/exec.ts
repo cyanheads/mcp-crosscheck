@@ -20,6 +20,8 @@ import {
 } from 'node:child_process';
 import { win32 as win32Path } from 'node:path';
 
+import { certificateSettings } from './certificates.js';
+
 /**
  * Cap captured output so a runaway child cannot exhaust memory. Counts UTF-16
  * code units (`string.length`), not bytes. Each read is kept whole while the
@@ -180,13 +182,14 @@ function isSyncSpawnFailure(error: unknown): error is NodeJS.ErrnoException {
 }
 
 /**
- * This process's environment, less what an outer `npx` was told to run. npm
- * exports its `--package` and `-c` to the command it starts, and an adapter's
- * own `npx` would obey them instead of the release it is given.
+ * This process's environment, less what an outer `npx` was told to run, and
+ * with its certificate paths absolute, since a child can start in another
+ * directory. npm exports its `--package` and `-c` to the command it starts, and
+ * an adapter's own `npx` would obey them instead of the release it is given.
  */
 function inheritedEnvironment(): NodeJS.ProcessEnv {
   const { npm_config_call, npm_config_package, ...environment } = process.env;
-  return environment;
+  return { ...environment, ...certificateSettings(environment) };
 }
 
 /**

@@ -11,6 +11,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { ChildProcess, SpawnOptions as NodeSpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { expectLinearCpuTime } from '../../tests/helpers/cpu-scaling.js';
@@ -333,6 +335,24 @@ describe('execCapture', () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+    }
+  });
+
+  test("a child in another directory gets the caller's relative certificate paths absolute", async () => {
+    const saved = process.env.SSL_CERT_FILE;
+    process.env.SSL_CERT_FILE = './ca.pem';
+    const cwd = tmpdir();
+    const print = ['-e', 'console.log(process.env.SSL_CERT_FILE)'];
+    try {
+      const captured = await execCapture(process.execPath, print, { cwd, timeoutMs: 30_000 });
+      expect(captured.stdout.trim()).toBe(join(process.cwd(), 'ca.pem'));
+
+      const managed = spawnManaged(process.execPath, print, { cwd });
+      await managed.exited;
+      expect(managed.stdoutTail().trim()).toBe(join(process.cwd(), 'ca.pem'));
+    } finally {
+      if (saved === undefined) delete process.env.SSL_CERT_FILE;
+      else process.env.SSL_CERT_FILE = saved;
     }
   });
 
