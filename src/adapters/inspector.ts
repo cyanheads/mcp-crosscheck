@@ -5,9 +5,10 @@
  * baseline, plus an optional `tools/call` canary round-trip.
  *
  * Every invocation in a run spawns one exact release: the pin, or latest as
- * the registry reports it once at the start of the run. npx runs a globally
- * installed copy for a bare package name whatever its version, but for a
- * versioned spec only when it is that same release.
+ * the registry reports it once at the start of the run, or, when the caller's
+ * release-age limit refuses that one, the newest release within the limit. npx
+ * runs a globally installed copy for a bare package name whatever its version,
+ * but for a versioned spec only when it is that same release.
  *
  * A stdio target arrives as the launcher command line (src/launch-target.ts),
  * which carries the target's own command, arguments, and environment in its
@@ -32,7 +33,11 @@ import type {
   TargetSpec,
 } from '../types.js';
 import { type Exec, type ExecResult, excerpt, nodeExec } from '../util/exec.js';
-import { npmLatestVersion } from '../util/versions.js';
+import {
+  npmLatestAllowedVersion,
+  npmLatestVersion,
+  refusedByReleaseAge,
+} from '../util/versions.js';
 
 const PACKAGE = '@modelcontextprotocol/inspector';
 
@@ -51,6 +56,11 @@ const CallToolOutput = z.object({
   content: z.array(z.record(z.string(), z.unknown())).optional(),
   isError: z.boolean().optional(),
 });
+
+/** The one package spec a run at `version` spawns; an unresolved version means latest. */
+function packageSpec(version: string | null): string {
+  return `${PACKAGE}@${version ?? 'latest'}`;
+}
 
 /** First release line with the flags this adapter needs: `--tool-args-json`, `--connect-timeout`. */
 const CURRENT_CLI_MAJOR = 2;
@@ -119,6 +129,15 @@ function spawnFailureDetail(ctx: AdapterContext, result: ExecResult): string | n
   return result.spawnErrorCode === 'ENOENT'
     ? 'npx is not on PATH — it ships with npm, part of Node.js'
     : excerpt(ctx.redact(`npx could not start — ${result.stderr}`));
+}
+
+/**
+ * Whether npm could not install the client: npm then has the last word on
+ * stderr. A target that is itself an `npx` command can print the same npm error
+ * under a client that did start, but that client reports the lost server below it.
+ */
+function installFailed({ code, stderr }: ExecResult): boolean {
+  return code !== 0 && /^npm err(?:!|or)/im.test(stderr) && /(?:^|\n)npm .*$/i.test(stderr.trim());
 }
 
 /**
@@ -209,15 +228,25 @@ async function runCanary(
 async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
   const startedAt = Date.now();
   const exec = ctx.exec ?? nodeExec;
-  const resolvedVersion = await resolveVersion(ctx, exec);
-  const spec = `${PACKAGE}@${resolvedVersion ?? 'latest'}`;
-  ctx.log(`inspector: running ${spec}, listing tools`);
+  const listTools = (version: string | null) => {
+    const spec = packageSpec(version);
+    ctx.log(`inspector: running ${spec}, listing tools`);
+    return exec.capture('npx', [...baseArgs(ctx, spec, version), '--method', 'tools/list'], {
+      cwd: ctx.workDir,
+      signal: ctx.signal,
+      timeoutMs: ctx.timeoutMs,
+    });
+  };
 
-  const result = await exec.capture(
-    'npx',
-    [...baseArgs(ctx, spec, resolvedVersion), '--method', 'tools/list'],
-    { cwd: ctx.workDir, signal: ctx.signal, timeoutMs: ctx.timeoutMs },
-  );
+  let resolvedVersion = await resolveVersion(ctx, exec);
+  let result = await listTools(resolvedVersion);
+  if (ctx.pins.inspector === undefined && installFailed(result) && refusedByReleaseAge(result)) {
+    const allowed = await npmLatestAllowedVersion(PACKAGE, ctx.workDir, exec, ctx.signal);
+    if (allowed !== null && allowed !== resolvedVersion) {
+      resolvedVersion = allowed;
+      result = await listTools(allowed);
+    }
+  }
 
   const finish = (partial: Omit<AdapterRunResult, 'adapter' | 'durationMs' | 'resolvedVersion'>) =>
     ({
@@ -226,19 +255,24 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
       resolvedVersion,
       ...partial,
     }) satisfies AdapterRunResult;
-  const failed = (status: AdapterRunResult['status'], statusDetail: string) =>
+  const failed = (status: 'capture-failure' | 'handshake-failure', statusDetail: string) =>
     finish({ canary: null, status, statusDetail, surface: null });
+  const neverStarted = (statusDetail: string) =>
+    finish({
+      canary: null,
+      neverStarted: true,
+      status: 'adapter-broken',
+      statusDetail,
+      surface: null,
+    });
 
   if (result.timedOut) return failed('handshake-failure', `timed out after ${ctx.timeoutMs}ms`);
   const notStarted = spawnFailureDetail(ctx, result);
-  if (notStarted !== null) return failed('adapter-broken', notStarted);
+  if (notStarted !== null) return neverStarted(notStarted);
+  if (installFailed(result)) return neverStarted(exitDetail(ctx, result));
   if (result.code !== 0) {
-    const installFailure = /npm (err|error)|E404|EOVERRIDE|ENOTFOUND/i.test(result.stderr);
     const detail = exitDetail(ctx, result);
-    return failed(
-      installFailure ? 'adapter-broken' : 'handshake-failure',
-      detail === '' ? `exit code ${result.code}` : detail,
-    );
+    return failed('handshake-failure', detail === '' ? `exit code ${result.code}` : detail);
   }
   const parsed = ListToolsOutput.safeParse(parseJsonLoose(result.stdout));
   if (!parsed.success) return failed('capture-failure', unparsedDetail('tools/list', result));
@@ -257,7 +291,7 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
     }),
   };
 
-  const canary = await runCanary(ctx, exec, spec, resolvedVersion);
+  const canary = await runCanary(ctx, exec, packageSpec(resolvedVersion), resolvedVersion);
   return finish({ canary, status: 'ok', statusDetail: null, surface });
 }
 

@@ -13,7 +13,7 @@
  */
 import type { AdapterContext, AdapterName } from '../types.js';
 import { type Exec, type ExecResult, excerpt } from '../util/exec.js';
-import { npmLatestVersion } from '../util/versions.js';
+import { npmLatestVersion, refusedByReleaseAge } from '../util/versions.js';
 
 /** A version printed as a word of its own, a leading `v` or closing full stop left out: never part of a URL or a file name. */
 const VERSION_PATTERN = /(?<=^v?|\sv?)\d+\.\d+\.\d+(?:[-+][\w.+-]*\w)?(?=\.?(?:\s|$))/;
@@ -167,8 +167,7 @@ export function npxPackage(
     let named = pin ?? (await npmLatestVersion(pkg, ctx.workDir, exec, ctx.signal));
     let spec = `${pkg}@${named ?? 'latest'}`;
     let prime = await install(spec);
-    const ruledOut = prime.code !== 0 && /\bETARGET\b/.test(prime.stderr);
-    if (ruledOut && pin === undefined && named !== null) {
+    if (refusedByReleaseAge(prime) && pin === undefined && named !== null) {
       named = null;
       spec = `${pkg}@latest`;
       prime = await install(spec);

@@ -2,9 +2,10 @@
  * @file src/adapters/mcpo.test.ts
  * mcpo adapter tests: the OpenAPI parser against a real openapi.json from mcpo
  * 0.0.20 (captured 2026-08-09) and from 0.0.23 (2026-12-25), and status
- * classification and argv shape driven through a fake `uvx mcpo` that serves a document on the port it is
- * told to use (the adapter's readiness polling stays real). The PyPI lookup an
- * unpinned run makes is answered by a `fetch` stub; no test reaches a registry.
+ * classification and argv shape driven through a fake `uvx mcpo` that serves a
+ * document on the port it is told to use (the adapter's readiness polling stays
+ * real). The uv lookup an unpinned run makes is answered through the same
+ * `Exec` seam; no test reaches a registry.
  */
 import { describe, expect, jest, spyOn, test } from 'bun:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -19,6 +20,8 @@ import {
 } from '../../tests/helpers/captured-fixtures.js';
 import {
   adapterHarness,
+  type CaptureCall,
+  installedExec,
   managed,
   RICH_IMPORT_FAILURE,
   spawnExec,
@@ -203,12 +206,12 @@ function openApiSpawn(document: string, calls?: string[][], proxy: FakeProxy = {
  * non-null result) never leaves the process; any other goes out unchanged.
  */
 async function withFetch<T>(
-  intercept: (url: string, init?: Parameters<typeof fetch>[1]) => Promise<Response> | null,
+  intercept: (url: string) => Promise<Response> | null,
   run: () => Promise<T>,
 ): Promise<T> {
   const original = globalThis.fetch;
   const routed = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-    intercept(input instanceof Request ? input.url : String(input), init) ?? original(input, init);
+    intercept(input instanceof Request ? input.url : String(input)) ?? original(input, init);
   const spy = spyOn(globalThis, 'fetch').mockImplementation(
     Object.assign(routed, { preconnect: original.preconnect }),
   );
@@ -217,22 +220,6 @@ async function withFetch<T>(
   } finally {
     spy.mockRestore();
   }
-}
-
-/** Answer PyPI's JSON API with `respond()` while `run` runs, recording each lookup URL. */
-async function withPypi<T>(
-  respond: () => Response,
-  run: (lookups: string[]) => Promise<T>,
-): Promise<T> {
-  const lookups: string[] = [];
-  return withFetch(
-    (url) => {
-      if (!url.startsWith('https://pypi.org/')) return null;
-      lookups.push(url);
-      return Promise.resolve(respond());
-    },
-    () => run(lookups),
-  );
 }
 
 /** The `--with` flags of an mcpo argv: everything before the package spec. */
@@ -407,33 +394,34 @@ describe('mcpo', () => {
     );
   });
 
-  test('unpinned: latest resolves once from PyPI and the spawn carries exactly that release', async () => {
+  test('unpinned: uv resolves the bare name once and the spawn carries exactly that release', async () => {
     const calls: string[][] = [];
-    const { lookups, result } = await withPypi(
-      () => Response.json({ info: { version: '0.0.21' } }),
-      async (lookups) => ({
-        lookups,
-        result: await mcpoAdapter.run(
-          context(spawnExec(openApiSpawn(OPENAPI_DOC, calls)), { pins: {} }),
-        ),
-      }),
-    );
+    const lookups: CaptureCall[] = [];
+    const spawn = openApiSpawn(OPENAPI_DOC, calls);
+    const exec = installedExec(spawn, { stdout: 'mcpo==0.0.21\n' }, lookups);
+    const result = await mcpoAdapter.run(context(exec, { pins: {} }));
     expect(result.status).toBe('ok');
     expect(result.resolvedVersion).toBe('0.0.21');
-    expect(lookups).toEqual(['https://pypi.org/pypi/mcpo/json']);
     expect(calls.map((args) => args.filter((arg) => arg.startsWith('mcpo')))).toEqual([
       ['mcpo@0.0.21'],
     ]);
+
+    expect(lookups).toHaveLength(1);
+    const { args, command } = lookups[0]!;
+    expect([command, ...args.slice(0, 2)]).toEqual(['uv', 'pip', 'compile']);
+    expect(await readFile(args[2]!, 'utf8')).toBe('mcpo\n');
+    // Without it uv reads an activated virtual environment, whose Python can rule every release out.
+    expect(args).toContain('--system');
   });
 
   test('unpinned with a failed lookup spawns mcpo@latest and reports no version', async () => {
-    for (const respond of [
-      () => new Response('not found', { status: 404 }),
-      () => Response.json({ info: {} }),
+    for (const answer of [
+      { code: 1, stderr: 'error: No solution found when resolving dependencies' },
+      { code: null, spawnErrorCode: 'ENOENT', stderr: 'Error: spawn uv ENOENT' },
     ]) {
       const calls: string[][] = [];
-      const result = await withPypi(respond, () =>
-        mcpoAdapter.run(context(spawnExec(openApiSpawn(OPENAPI_DOC, calls)), { pins: {} })),
+      const result = await mcpoAdapter.run(
+        context(installedExec(openApiSpawn(OPENAPI_DOC, calls), answer), { pins: {} }),
       );
       expect(result.status).toBe('ok');
       expect(result.resolvedVersion).toBeNull();
@@ -444,28 +432,44 @@ describe('mcpo', () => {
     }
   });
 
-  test('an abort during the PyPI lookup ends the run with its reason instead of falling back to latest', async () => {
+  test('an abort during the lookup ends the run with its reason instead of falling back to latest', async () => {
     const reason = new Error('interrupted');
     const controller = new AbortController();
-    const run = withFetch(
-      (url, init) => {
-        if (!url.startsWith('https://pypi.org/')) return null;
-        return new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
-          controller.abort(reason);
-        });
+    const exec: Exec = {
+      capture: (_command, _args, { signal }) => {
+        controller.abort(reason);
+        return Promise.reject(signal?.reason);
       },
-      () =>
-        mcpoAdapter.run(
-          context(
-            spawnExec(() => {
-              throw new Error('nothing should start after the abort');
-            }),
-            { pins: {}, signal: controller.signal },
-          ),
-        ),
-    );
+      spawn: () => {
+        throw new Error('nothing should start after the abort');
+      },
+    };
+    const run = mcpoAdapter.run(context(exec, { pins: {}, signal: controller.signal }));
     await expect(run).rejects.toBe(reason);
+  });
+
+  test('neverStarted: uvx failed before mcpo ran, and only then', async () => {
+    const endings: [string, true | undefined][] = [
+      ['error: No solution found when resolving tool dependencies\n  cause: Because …', true],
+      ['  × No solution found when resolving tool dependencies:\n  ╰─▶ Because …', true],
+      // mcpo ran: a schema it cannot convert ends it too.
+      [
+        "Installed 41 packages in 90ms\nTraceback (most recent call last):\nKeyError: '#'",
+        undefined,
+      ],
+      [RICH_IMPORT_FAILURE, undefined],
+      ['Starting MCPO Server...\nerror: the target gave up', undefined],
+    ];
+    for (const [stderr, neverStarted] of endings) {
+      const result = await mcpoAdapter.run(
+        context(spawnExec(() => managed({ exited: true, stderr }))),
+      );
+      expect([result.status, result.neverStarted]).toEqual(['adapter-broken', neverStarted]);
+    }
+    const missing = await mcpoAdapter.run(
+      context(spawnExec(() => managed({ spawnErrorCode: 'ENOENT' }))),
+    );
+    expect(missing.neverStarted).toBe(true);
   });
 
   test('default constraints ride a run of 0.0.20 or older, and the log names them', async () => {

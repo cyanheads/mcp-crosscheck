@@ -4,11 +4,12 @@
  * the target, reads the generated openapi.json as the rendered surface, and
  * optionally round-trips the canary as a live POST. Requires `uv` on PATH.
  *
- * An unpinned run resolves latest from PyPI once and spawns exactly that
- * release, so a `uv tool install`-ed copy of another version never runs in its
- * place. The proxy itself runs with the caller's environment; a stdio target
- * arrives as the launcher command line (src/launch-target.ts), which applies
- * the target's own environment.
+ * An unpinned run has uv resolve latest once, under the caller's own index and
+ * release-age settings, and spawns exactly that release, so a
+ * `uv tool install`-ed copy of another version never runs in its place. The
+ * proxy itself runs with the caller's environment; a stdio target arrives as
+ * the launcher command line (src/launch-target.ts), which applies the target's
+ * own environment.
  */
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -28,9 +29,9 @@ import type {
   RenderedTool,
   TargetSpec,
 } from '../types.js';
-import { type ChildExit, excerpt, nodeExec } from '../util/exec.js';
+import { type ChildExit, type Exec, excerpt, nodeExec } from '../util/exec.js';
 import { type FetchJsonResult, fetchJson, getFreePort, waitForReady } from '../util/net.js';
-import { pypiLatestVersion } from '../util/versions.js';
+import { uvLatestVersion } from '../util/versions.js';
 
 /** The raw capture this adapter saves in the artifacts directory. */
 const ARTIFACT = 'mcpo.openapi.json';
@@ -169,11 +170,20 @@ function toolFromPath(path: string, item: unknown, doc: unknown): RenderedTool |
   return tool;
 }
 
-/** The pin, or latest from PyPI; null when the lookup fails, and the run spawns `mcpo@latest`. */
-function resolveVersion(ctx: AdapterContext): Promise<string | null> {
+/** The pin, or latest as uv resolves it; null when the lookup fails, and the run spawns `mcpo@latest`. */
+function resolveVersion(ctx: AdapterContext, exec: Exec): Promise<string | null> {
   const pin = ctx.pins.mcpo;
-  return pin === undefined ? pypiLatestVersion('mcpo', ctx.signal) : Promise.resolve(pin);
+  return pin === undefined
+    ? uvLatestVersion('mcpo', ctx.workDir, exec, ctx.signal)
+    : Promise.resolve(pin);
 }
+
+/**
+ * An error of uv's own as the first thing on stderr (`error: …`, or `× …` from
+ * older releases): `uvx` failed before it started mcpo. Once mcpo has started,
+ * uv's install summary or mcpo's own output comes first.
+ */
+const UVX_FAILURE = /^\s*(?:error: |× )/;
 
 /**
  * Where asyncio starts reporting the `SystemExit(3)` uvicorn raises once a
@@ -232,7 +242,7 @@ async function runCanary(ctx: AdapterContext, port: number): Promise<CanaryOutco
 async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
   const startedAt = Date.now();
   const exec = ctx.exec ?? nodeExec;
-  const resolvedVersion = await resolveVersion(ctx);
+  const resolvedVersion = await resolveVersion(ctx, exec);
   const spec = `mcpo@${resolvedVersion ?? 'latest'}`;
   const port = await getFreePort();
   const defaults = defaultsInForce(resolvedVersion, ctx.mcpoWith);
@@ -272,9 +282,14 @@ async function run(ctx: AdapterContext): Promise<AdapterRunResult> {
       timeoutMs: ctx.timeoutMs,
     });
     if (failure !== null) {
-      return proc.hasExited()
-        ? failed('adapter-broken', exitedDetail(ctx, await proc.exited, proc.stderrTail()))
-        : failed('handshake-failure', failure);
+      if (!proc.hasExited()) return failed('handshake-failure', failure);
+      const exit = await proc.exited;
+      const stderr = proc.stderrTail();
+      const neverStarted = exit.spawnErrorCode !== undefined || UVX_FAILURE.test(stderr);
+      return {
+        ...failed('adapter-broken', exitedDetail(ctx, exit, stderr)),
+        ...(neverStarted ? { neverStarted } : {}),
+      };
     }
     // Ready means the probe resolved this.
     const response = await served.promise;

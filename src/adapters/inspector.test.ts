@@ -38,6 +38,19 @@ describe('inspector', () => {
     expect(result.statusDetail).toContain('npm ERR! code E404');
     expect(result.statusDetail).not.toContain('resolving package dependency 0');
     expect(result.surface).toBeNull();
+    expect(result.neverStarted).toBe(true);
+  });
+
+  test("handshake-failure: npm's error is the target's own, under a client that did start", async () => {
+    const stderr = [
+      'npm error code E404',
+      'npm error 404 Not Found - GET https://registry.npmjs.org/some-server - Not found',
+      'npm error A complete log of this run can be found in: /home/x/.npm/_logs/debug-0.log',
+      '{"error":{"code":"server_exited","message":"Connection closed"}}',
+    ].join('\n');
+    const result = await inspectorAdapter.run(context(captureExec({ code: 14, stderr })));
+    expect(result.status).toBe('handshake-failure');
+    expect(result).not.toHaveProperty('neverStarted');
   });
 
   test('handshake-failure: the client ran but the server refused it', async () => {
@@ -125,6 +138,7 @@ describe('inspector', () => {
     expect(result.status).toBe('adapter-broken');
     expect(result.statusDetail).toBe('npx is not on PATH — it ships with npm, part of Node.js');
     expect(result.surface).toBeNull();
+    expect(result.neverStarted).toBe(true);
   });
 
   test('adapter-broken: any other spawn failure keeps the spawn error text', async () => {
@@ -363,6 +377,65 @@ describe('inspector', () => {
       '@modelcontextprotocol/inspector@latest',
       '@modelcontextprotocol/inspector@latest',
     ]);
+  });
+
+  describe('under an npm release-age limit', () => {
+    const REFUSED = {
+      code: 1,
+      stderr: [
+        'npm error code ETARGET',
+        'npm error notarget No matching version found for @modelcontextprotocol/inspector@2.20.0 with a date before 11/30/2026, 1:35:19 PM.',
+      ].join('\n'),
+    };
+    const PACK = ['pack', '@modelcontextprotocol/inspector@latest', '--dry-run'];
+
+    test('unpinned: both invocations spawn the newest release within it, and the report names that one', async () => {
+      const calls: string[][] = [];
+      const script = [
+        { stdout: '2.20.0\n' },
+        REFUSED,
+        { stdout: 'modelcontextprotocol-inspector-2.17.0.tgz\n' },
+        ...LIST_AND_CALL,
+      ];
+      const result = await inspectorAdapter.run(
+        context(recordingExec(calls, ...script), { canary: CANARY, pins: {} }),
+      );
+      expect([result.status, result.resolvedVersion, result.canary?.ok]).toEqual([
+        'ok',
+        '2.17.0',
+        true,
+      ]);
+      expect(calls.map((args) => args.slice(0, 3))).toEqual([
+        ['view', '@modelcontextprotocol/inspector', 'version'],
+        ['-y', '@modelcontextprotocol/inspector@2.20.0', '--cli'],
+        PACK,
+        ['-y', '@modelcontextprotocol/inspector@2.17.0', '--cli'],
+        ['-y', '@modelcontextprotocol/inspector@2.17.0', '--cli'],
+      ]);
+    });
+
+    test('with no release within it, the refusal stands under the version that was refused', async () => {
+      const calls: string[][] = [];
+      const result = await inspectorAdapter.run(
+        context(recordingExec(calls, { stdout: '2.20.0\n' }, REFUSED), { pins: {} }),
+      );
+      expect([result.status, result.resolvedVersion, result.neverStarted]).toEqual([
+        'adapter-broken',
+        '2.20.0',
+        true,
+      ]);
+      expect(result.statusDetail).toContain('with a date before');
+      expect(calls.slice(2)).toEqual([PACK]);
+    });
+
+    test('pinned: a release outside it is never swapped for another', async () => {
+      const calls: string[][] = [];
+      const result = await inspectorAdapter.run(
+        context(recordingExec(calls, REFUSED), { pins: { inspector: '2.20.0' } }),
+      );
+      expect([result.status, result.resolvedVersion]).toEqual(['adapter-broken', '2.20.0']);
+      expect(calls).toHaveLength(1);
+    });
   });
 
   test('pinned: both invocations spawn the pin and no lookup runs', async () => {
