@@ -1,5 +1,11 @@
 # mcp-crosscheck
 
+**Visibility:** public
+**GitHub Issues:** yes — run `gh issue list` before starting; file what you don't fix
+**Releases:** yes — version bump, dated changelog, annotated tag, GitHub Release
+**Gate:** `bun run devcheck`
+**Ships to:** npm, on release
+
 A CLI and library that runs real MCP clients against a target server and diffs each client's **rendered** tool surface against the server's own `tools/list`. Deterministic: no model inference, no non-loopback provider traffic, no API keys.
 
 Published to npm as `mcp-crosscheck` (unscoped — never add a scope on any surface). Apache-2.0, public repo, Node ≥22, Bun for development.
